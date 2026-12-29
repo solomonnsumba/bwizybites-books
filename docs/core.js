@@ -275,10 +275,10 @@ export function journal(s, basis = 'accrual') {
 }
 
 // ---------- Reports ----------
-export function profitAndLoss(s, from, to, basis = 'cash') {
+export function profitAndLoss(s, from, to, basis = 'cash', entries = journal(s, basis)) {
   const totals = new Map();
   const excluded = [];
-  for (const e of journal(s, basis)) {
+  for (const e of entries) {
     if (e.kind === 'imports') {
       // Imported totals cover a whole period and cannot be split into months.
       if (!(from <= e.from && e.to <= to)) {
@@ -298,21 +298,42 @@ export function profitAndLoss(s, from, to, basis = 'cash') {
   return { income, cogs, expenses, gross, net: gross - expenses.total, excluded };
 }
 
-export function balances(s, asOf = '9999-12-31') {
+// Splits a date range into calendar months or years, clipped to the range.
+export function periods(from, to, unit) {
+  const out = [];
+  for (let start = from; start <= to;) {
+    const y = start.slice(0, 4), m = start.slice(0, 7);
+    const last = unit === 'year' ? `${y}-12-31` : monthEnd(m);
+    out.push({ label: unit === 'year' ? y : m, from: start, to: last < to ? last : to });
+    start = addDays(last, 1);
+  }
+  return out;
+}
+export const monthEnd = ym => addDays(addDays(`${ym}-01`, 31).slice(0, 8) + '01', -1);
+export const firstDate = s => journal(s).reduce((d, e) => { const x = e.from || e.date; return !d || (x && x < d) ? x : d; }, '');
+
+// Profit and loss with one column per month or year, and a total.
+export function profitAndLossBy(s, from, to, unit, basis = 'cash') {
+  const entries = journal(s, basis), cols = periods(from, to, unit);
+  return { cols, parts: cols.map(p => profitAndLoss(s, p.from, p.to, basis, entries)) };
+}
+
+export function balances(s, asOf = '9999-12-31', entries = journal(s)) {
   const b = Object.fromEntries(s.accounts.map(a => [a.id, 0]));
-  for (const e of journal(s)) if (e.date <= asOf) for (const l of e.lines) b[l.accountId] += l.amount;
+  for (const e of entries) if (e.date <= asOf) for (const l of e.lines) b[l.accountId] += l.amount;
   return b;
 }
 
 export function balanceSheet(s, asOf) {
-  const b = balances(s, asOf);
+  // QuickBooks totals say nothing about cash held, so they belong in profit reports only.
+  const b = balances(s, asOf, journal(s).filter(e => e.kind !== 'imports'));
   const rows = (types, sign) => s.accounts.filter(a => types.includes(a.type) && b[a.id])
     .map(a => ({ id: a.id, name: a.name, amount: b[a.id] * sign }));
   const assets = rows(['cash', 'receivable'], 1);
   const liabilities = rows(['payable'], -1);
   const equity = rows(['equity'], -1);
   const earnings = -sum(s.accounts.filter(a => ['income', 'cogs', 'expense'].includes(a.type)), a => b[a.id]);
-  if (earnings) equity.push({ id: 'earnings', name: 'Profit to date', amount: earnings });
+  if (earnings) equity.push({ id: 'earnings', name: 'Profit since starting this app', amount: earnings });
   return { assets, liabilities, equity,
     totalAssets: sum(assets, r => r.amount), totalLiabilities: sum(liabilities, r => r.amount), totalEquity: sum(equity, r => r.amount) };
 }
@@ -345,12 +366,17 @@ export function parseCSV(text) {
 }
 
 export function parseMoney(text) {
+  const c = parseCents(text);
+  return c === null ? null : Math.round(c / 100) || 0;
+}
+// QuickBooks can hold cents. Totals are checked to the cent, then stored as whole shillings.
+function parseCents(text) {
   const t = String(text ?? '').trim();
   if (!t) return null;
   const neg = /^\(.*\)$/.test(t) || t.includes('-');
   const digits = t.replace(/^\(|\)$/g, '').replace(/ush|ugx|[,\s-]/gi, '');
   if (!/^\d+(\.\d+)?$/.test(digits)) return null;
-  const n = Math.round(Number(digits));
+  const n = Math.round(Number(digits) * 100);
   return neg && n ? -n : n;
 }
 
@@ -377,17 +403,13 @@ const SECTIONS = [
   [/^(other )?expenses?$/i, 'expense'],
 ];
 
-export function parseQuickBooksPL(text) {
-  const rows = parseCSV(text);
-  need(rows.slice(0, 6).some(r => /profit and loss/i.test(r[0] || '')), 'This is not a QuickBooks Profit and Loss CSV.');
-  need(!rows.some(r => r.filter(c => parseMoney(c) !== null).length > 1),
-    'This report has several amount columns. Export it with a single Total column.');
-  const period = rows.slice(0, 6).map(r => parsePeriod(r[0] || '')).find(Boolean) || { from: '', to: '' };
+// Reads one amount column: the lines, and a check of every total printed in the file.
+function readColumn(rows, col) {
   const lines = [], stated = {};
   let type = null;
   for (const r of rows) {
     const name = (r[0] || '').trim();
-    const amount = parseMoney(r.slice(1).find(c => c.trim()) || '');
+    const amount = parseCents(r[col]);
     if (!name) continue;
     if (/^gross profit$/i.test(name)) { stated.gross = amount; continue; }
     if (/^net (earnings|income|profit)$/i.test(name)) { stated.net = amount; continue; }
@@ -399,29 +421,65 @@ export function parseQuickBooksPL(text) {
     }
     const section = SECTIONS.find(([re]) => re.test(name));
     if (section && amount === null) { type = section[1]; continue; }
-    if (type && amount) lines.push({ name, type, amount });
+    if (type && amount) lines.push({ name, type, cents: amount });
   }
-  need(lines.length, 'No amounts were found in this file.');
-  const by = t => sum(lines.filter(l => l.type === t), l => l.amount);
+  const by = t => sum(lines.filter(l => l.type === t), l => l.cents);
   const got = { income: by('income'), cogs: by('cogs'), expense: by('expense') };
   got.gross = got.income - got.cogs;
   got.net = got.gross - got.expense;
   const checks = ['income', 'cogs', 'gross', 'expense', 'net'].filter(k => stated[k] != null)
-    .map(k => ({ key: k, stated: stated[k], got: got[k], ok: stated[k] === got[k] }));
-  return { ...period, lines, checks, net: got.net };
+    .map(k => ({ key: k, stated: Math.round(stated[k] / 100), got: Math.round(got[k] / 100), ok: stated[k] === got[k] }));
+  return { lines, checks, net: Math.round(got.net / 100) };
+}
+const whole100 = lines => lines.map(l => ({ name: l.name, type: l.type, amount: Math.round(l.cents / 100) }));
+
+// Accepts a report with one Total column, or one column per month and a Total.
+export function parseQuickBooksPL(text) {
+  const rows = parseCSV(text);
+  need(rows.slice(0, 6).some(r => /profit and loss/i.test(r[0] || '')), 'This is not a QuickBooks Profit and Loss CSV.');
+  const header = rows.find(r => !(r[0] || '').trim() && r.some(c => /^total$/i.test(c.trim())));
+  const totalCol = header ? header.findIndex(c => /^total$/i.test(c.trim())) : 1;
+  const total = readColumn(rows, totalCol);
+  need(total.lines.length, 'No amounts were found in this file.');
+  const out = { lines: whole100(total.lines), checks: total.checks, net: total.net, months: null };
+  if (totalCol === 1) {
+    need(!rows.some(r => r.filter(c => parseCents(c) !== null).length > 1), 'This report has several amount columns. Export it by month, or with a single Total column.');
+    return { ...out, ...(rows.slice(0, 6).map(r => parsePeriod(r[0] || '')).find(Boolean) || { from: '', to: '' }) };
+  }
+  const run = rows.map(r => (r[0] || '').match(/basis .*?(\d{1,2}) ([a-z]+) (\d{4})/i)).find(Boolean);
+  const runDate = run && `${run[3]}-${String(MONTHS.indexOf(run[2].slice(0, 3).toLowerCase()) + 1).padStart(2, '0')}-${run[1].padStart(2, '0')}`;
+  out.months = header.slice(1, totalCol).map((label, i) => {
+    const m = MONTHS.indexOf(label.match(/[a-z]{3,}/i)?.[0].slice(0, 3).toLowerCase()), year = label.match(/\b\d{4}\b/)?.[0];
+    need(m >= 0 && year, 'This report has several amount columns. Export it by month, or with a single Total column.');
+    const ym = `${year}-${String(m + 1).padStart(2, '0')}`, end = monthEnd(ym), c = readColumn(rows, i + 1);
+    // The month the report was run in is not finished yet, so it only covers up to that day.
+    return { from: `${ym}-01`, to: isDate(runDate) && runDate.startsWith(ym) ? runDate : end, cents: c.lines, lines: whole100(c.lines), checks: c.checks, net: c.net };
+  });
+  need(out.months.every((m, i, all) => !i || m.from > all[i - 1].to), 'The months are not in order.');
+  // Every account must also add up across the months.
+  for (const l of total.lines) {
+    const across = sum(out.months, m => sum(m.cents.filter(x => x.name === l.name && x.type === l.type), x => x.cents));
+    need(across === l.cents, `${l.name} does not add up across the months.`);
+  }
+  for (const m of out.months) delete m.cents;
+  return { ...out, from: out.months[0].from, to: out.months.at(-1).to };
 }
 
 export function importQuickBooks(s, parsed) {
   need(isDate(parsed.from) && isDate(parsed.to) && parsed.from <= parsed.to, 'Enter the period this report covers.');
-  need(parsed.checks.some(c => c.key === 'net') && parsed.checks.every(c => c.ok), 'The lines do not add up to the totals in the file.');
+  const blocks = parsed.months || [parsed];
+  need([parsed, ...blocks].every(b => b.checks.some(c => c.key === 'net') && b.checks.every(c => c.ok)), 'The lines do not add up to the totals in the file.');
   // A newer report for an overlapping period replaces the old one, so nothing is counted twice.
   s.imports = s.imports.filter(m => m.to < parsed.from || m.from > parsed.to);
-  const lines = parsed.lines.map(l => {
-    let a = s.accounts.find(x => x.type === l.type && x.name.toLowerCase() === l.name.toLowerCase());
-    if (!a) s.accounts.push(a = A(uid(), l.name, l.type));
-    return { accountId: a.id, amount: l.amount };
-  });
-  s.imports.push({ id: uid(), from: parsed.from, to: parsed.to, lines });
+  for (const b of blocks) {
+    // Months with nothing in them are kept too: they are known to be empty.
+    const lines = b.lines.map(l => {
+      let a = s.accounts.find(x => x.type === l.type && x.name.toLowerCase() === l.name.toLowerCase());
+      if (!a) s.accounts.push(a = A(uid(), l.name, l.type));
+      return { accountId: a.id, amount: l.amount };
+    });
+    s.imports.push({ id: uid(), from: b.from, to: b.to, lines });
+  }
 }
 
 export const coveredByImport = (s, date) => s.imports.some(m => m.from <= date && date <= m.to);

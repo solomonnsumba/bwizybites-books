@@ -109,3 +109,11 @@ button:disabled{opacity:.6;cursor:wait}
 .tabs a[aria-current]{background:var(--lav);color:var(--deep)}
 .Accepted{color:var(--green)}.Declined,.Expired{color:var(--red)}.Waiting{color:#8a5a00}
 @media screen and (max-width:760px){.doc table:not(.sum) :is(th,td){font-size:13px;padding:8px 3px}}
+button[aria-pressed=true]{background:var(--lav);color:var(--deep)}
+.report.wide{max-width:none}.wide table{width:auto;min-width:100%}
+.wide :is(th,td){padding:8px 10px;font-size:14px;white-space:nowrap}.wide .net td{font-size:15px}
+.wide :is(th,td):first-child{position:sticky;left:0;background:#fff;white-space:normal;min-width:130px;max-width:220px}
+.wide .sec td:first-child{background:var(--pale)}.wide .net td:first-child{background:var(--lav)}
+.wide :is(th,td):last-child{font-weight:700}
+@media print{@page wide{size:A4 landscape;margin:8mm}.wide{page:wide}.wide .scroll{overflow:visible}.wide :is(th,td){font-size:7.5px;padding:3px 2px}.wide .net td{font-size:8px}.wide :is(th,td):first-child{position:static;min-width:0}}
+@media print{.head:has(~ .report){display:none}}

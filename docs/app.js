@@ -118,7 +118,7 @@ function wireHistorical(form, isNew) {
   const update = () => {
     const covered = C.coveredByImport(S, form.elements.date.value);
     // Sales on the last imported day are usually new ones, so only earlier dates are ticked for you.
-    if (covered && isNew) form.elements.historical.checked = S.imports.some(m => m.from <= form.elements.date.value && form.elements.date.value < m.to);
+    if (covered && isNew) form.elements.historical.checked = S.imports.some(m => form.elements.date.value < m.to);
     if (!covered) form.elements.historical.checked = false;
     box.hidden = !covered;
   };
@@ -392,32 +392,47 @@ function peoplePage() {
 }
 
 // ---------- Reports ----------
-const R = { kind: 'pl', basis: 'cash', from: today().slice(0, 4) + '-01-01', to: today().slice(0, 4) + '-12-31' };
+const R = { kind: 'pl', basis: 'cash', cols: 'total', from: today().slice(0, 4) + '-01-01', to: today().slice(0, 4) + '-12-31' };
+const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const colLabel = l => (l.length === 7 ? `${MONTH[+l.slice(5) - 1]} ${l.slice(0, 4)}` : l);
 function presets() {
-  const t = today(), y = +t.slice(0, 4), m = +t.slice(5, 7);
-  const month = (yy, mm) => { const f = `${yy}-${String(mm).padStart(2, '0')}-01`; return [f, C.addDays(C.addDays(f, 31).slice(0, 8) + '01', -1)]; };
-  return [['This month', ...month(y, m)], ['Last month', ...(m === 1 ? month(y - 1, 12) : month(y, m - 1))], ['This year', `${y}-01-01`, `${y}-12-31`], ['Last year', `${y - 1}-01-01`, `${y - 1}-12-31`]];
+  const t = today(), y = +t.slice(0, 4), first = C.firstDate(S) || t, start = Math.min(+first.slice(0, 4), y);
+  const lastMonth = C.addDays(t.slice(0, 8) + '01', -1).slice(0, 7), year = n => [String(n), `${n}-01-01`, `${n}-12-31`];
+  return [['This month', t.slice(0, 8) + '01', C.monthEnd(t.slice(0, 7))], ['Last month', lastMonth + '-01', C.monthEnd(lastMonth)],
+    ...Array.from({ length: Math.min(y - start + 1, 12) }, (_, i) => year(y - i)), ['All dates', first.slice(0, 8) + '01', `${y}-12-31`]];
 }
+// Rows are [style, name, values], with one value for each column.
 function reportRows() {
-  const sec = (title, x, total) => [['sec', title], ...x.rows.map(r => ['', r.name, r.amount]), ['tot', total, x.total]];
+  const sec = (title, x, total) => [['sec', title, []], ...x.rows.map(r => ['', r.name, r.amounts || [r.amount]]), ['tot', total, [x.total].flat()]];
   if (R.kind === 'pl') {
-    const p = C.profitAndLoss(S, R.from, R.to, R.basis);
-    return { excluded: p.excluded, rows: [...sec('Income', p.income, 'Total income'), ...sec('Cost of sales', p.cogs, 'Total cost of sales'), ['tot', 'Gross profit', p.gross], ...sec('Expenses', p.expenses, 'Total expenses'), ['net', 'Net profit', p.net]] };
+    const all = C.profitAndLoss(S, R.from, R.to, R.basis);
+    const by = R.cols === 'total' ? { cols: [], parts: [] } : C.profitAndLossBy(S, R.from, R.to, R.cols, R.basis);
+    const parts = [...by.parts, all], line = f => parts.map(f);
+    const join = key => ({ total: line(p => p[key].total),
+      rows: S.accounts.filter(a => parts.some(p => p[key].rows.some(r => r.id === a.id)))
+        .map(a => ({ name: a.name, amounts: line(p => p[key].rows.find(r => r.id === a.id)?.amount || 0) })) });
+    return { columns: by.cols.length ? [...by.cols.map(c => colLabel(c.label)), 'Total'] : [], excluded: all.excluded,
+      rows: [...sec('Income', join('income'), 'Total income'), ...sec('Cost of sales', join('cogs'), 'Total cost of sales'), ['tot', 'Gross profit', line(p => p.gross)],
+        ...sec('Expenses', join('expenses'), 'Total expenses'), ['net', 'Net profit', line(p => p.net)]] };
   }
   const b = C.balanceSheet(S, R.to), x = (rows, total) => ({ rows, total });
-  return { excluded: [], rows: [...sec('What the business has', x(b.assets, b.totalAssets), 'Total assets'), ...sec('What it owes', x(b.liabilities, b.totalLiabilities), 'Total liabilities'),
-    ...sec("Owner's share", x(b.equity, b.totalEquity), 'Total equity'), ['net', 'Liabilities plus equity', b.totalLiabilities + b.totalEquity]] };
+  return { columns: [], excluded: [], rows: [...sec('What the business has', x(b.assets, b.totalAssets), 'Total assets'), ...sec('What it owes', x(b.liabilities, b.totalLiabilities), 'Total liabilities'),
+    ...sec("Owner's share", x(b.equity, b.totalEquity), 'Total equity'), ['net', 'Liabilities plus equity', [b.totalLiabilities + b.totalEquity]]] };
 }
 function reports() {
-  const { rows, excluded } = reportRows(), pl = R.kind === 'pl', valid = C.isDate(R.from) && C.isDate(R.to) && R.from <= R.to;
+  const pl = R.kind === 'pl', valid = C.isDate(R.to) && (!pl || (C.isDate(R.from) && R.from <= R.to && +R.to.slice(0, 4) - +R.from.slice(0, 4) < 20));
+  const { rows, excluded, columns } = valid ? reportRows() : { rows: [], excluded: [], columns: [] }, wide = columns.length > 0;
   return head('Reports', `<button data-act="print">Print or save PDF</button><button data-act="report-csv">Download CSV</button>`) +
     `<div class="noprint"><div class="grid">${pick('Report', 'r-kind', opt('pl', 'Profit and loss', R.kind) + opt('bs', 'Balance sheet', R.kind))}
-      ${pl ? pick('Counting', 'r-basis', opt('cash', 'Cash basis, when money moves', R.basis) + opt('accrual', 'Accrual, when invoiced or billed', R.basis)) + field('From', 'r-from', R.from, 'type="date"') : ''}
+      ${pl ? pick('Show', 'r-cols', opt('total', 'One total', R.cols) + opt('month', 'Month by month', R.cols) + opt('year', 'Year by year', R.cols))
+        + pick('Counting', 'r-basis', opt('cash', 'Cash basis, when money moves', R.basis) + opt('accrual', 'Accrual, when invoiced or billed', R.basis)) + field('From', 'r-from', R.from, 'type="date"') : ''}
       ${field(pl ? 'To' : 'As of', 'r-to', R.to, 'type="date"')}</div>
-      ${pl ? `<div class="row" style="margin-bottom:18px">${presets().map(([n, f, t]) => `<button data-act="preset" data-from="${f}" data-to="${t}">${n}</button>`).join('')}</div>` : ''}</div>
-    ${excluded.map(e => `<p class="note">The QuickBooks totals cover ${day(e.from)} to ${day(e.to)} as one block, so they cannot be split and are left out here. Choose dates that include the whole period to see them.</p>`).join('')}
-    ${valid ? `<div class="report"><h2>${esc(S.business.name)}: ${pl ? 'profit and loss' : 'balance sheet'}</h2><p class="mute">${pl ? `${day(R.from)} to ${day(R.to)}, ${R.basis} basis` : `As of ${day(R.to)}`}. Amounts in Ush.</p>
-    <table><tbody>${rows.map(([c, n, v]) => `<tr class="${c}"><td>${esc(n)}</td><td class="n">${v === undefined ? '' : num(v)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="err">The From date must be before the To date.</p>'}`;
+      ${pl ? `<div class="row" style="margin-bottom:18px">${presets().map(([n, f, t]) => `<button data-act="preset" data-from="${f}" data-to="${t}" ${f === R.from && t === R.to ? 'aria-pressed="true"' : ''}>${n}</button>`).join('')}</div>` : ''}</div>
+    ${excluded.map(e => `<p class="note">The QuickBooks figures for ${day(e.from)} to ${day(e.to)} are one block, so they cannot be split and are left out here. Choose dates that include all of it.</p>`).join('')}
+    ${valid ? `<div class="report${wide ? ' wide' : ''}"><h2>${esc(S.business.name)}: ${pl ? 'profit and loss' : 'balance sheet'}</h2><p class="mute">${pl ? `${day(R.from)} to ${day(R.to)}, ${R.basis} basis` : `As of ${day(R.to)}`}. Amounts in Ush.</p>
+    <div class="scroll" tabindex="0" role="region" aria-label="Report"><table>${wide ? `<thead><tr><th></th>${columns.map(c => `<th class="n">${c}</th>`).join('')}</tr></thead>` : ''}<tbody>${rows.map(([c, n, vs]) =>
+      `<tr class="${c}"><td>${esc(n)}</td>${vs.length ? vs.map(v => `<td class="n${v < 0 ? ' neg' : ''}">${wide && !v ? '-' : num(v)}</td>`).join('') : `<td colspan="${columns.length || 1}"></td>`}</tr>`).join('')}</tbody></table></div></div>`
+      : '<p class="err">Choose a From date that is before the To date, and no more than 20 years.</p>'}`;
 }
 
 // ---------- Settings ----------
@@ -437,9 +452,9 @@ function settings() {
   });
   return head('Settings', '<button data-act="leave">Sign out</button>') + `<h2>Who can open the books</h2><div id="access"><p class="mute">Loading</p></div>` + `<h2>Backup</h2><p>Your books are in the online database and show on every device you sign in on. The free database keeps no older copies, so download a backup every month in case something is changed by mistake.</p>
     <div class="row"><button class="primary" data-act="backup">Download backup</button><label class="btn" for="restore">Restore backup</label><input type="file" id="restore" accept=".json" hidden></div>
-    <h2>Import from QuickBooks</h2><p>Export Profit and Loss as CSV with one Total column. You will see a check of the totals before anything is saved.</p>
+    <h2>Import from QuickBooks</h2><p>Export Profit and Loss, or Profit and Loss by Month, as CSV. By month gives you monthly reports. You will see a check of the totals before anything is saved.</p>
     <div class="row"><label class="btn" for="qb">Choose CSV file</label><input type="file" id="qb" accept=".csv" hidden></div>
-    ${S.imports.length ? `<table><tbody>${S.imports.map(m => `<tr><td>QuickBooks totals, ${day(m.from)} to ${day(m.to)}</td><td class="n"><button class="link" data-act="remove-import" data-id="${esc(m.id)}">Remove</button></td></tr>`).join('')}</tbody></table>` : ''}
+    ${S.imports.length ? `<table><tbody><tr><td>QuickBooks figures, ${day(S.imports.map(m => m.from).sort()[0])} to ${day(S.imports.map(m => m.to).sort().at(-1))}${S.imports.length > 1 ? ` (${S.imports.length} periods)` : ''}</td><td class="n"><button class="link" data-act="remove-import">Remove</button></td></tr></tbody></table>` : ''}
     <h2>Business details and numbering</h2><form id="business" autocomplete="off"><div class="grid">${field('Business name', 'name', b.name)}${field('Phone', 'phone', b.phone)}${field('Email', 'email', b.email)}${field('Next invoice or receipt number', 'nextNumber', S.nextNumber, 'inputmode="numeric"')}</div>
     <div class="grid"><label>Address<textarea name="address" rows="3">${esc(b.address)}</textarea></label><label>Footer on invoices and receipts<textarea name="footer" rows="3">${esc(b.footer)}</textarea></label></div>
     <p class="err" role="alert"></p><button class="primary">Save details</button></form>
@@ -469,10 +484,12 @@ function restore(text) {
 function qbPreview(text) {
   const p = C.parseQuickBooksPL(text);
   const names = { income: 'Total income', cogs: 'Total cost of sales', gross: 'Gross profit', expense: 'Total expenses', net: 'Net earnings' };
-  modal('Import QuickBooks totals', `<div class="grid">${field('From', 'from', p.from, 'type="date" required')}${field('To', 'to', p.to, 'type="date" required')}</div>
+  const bad = (p.months || []).filter(m => m.checks.some(c => !c.ok)).length;
+  modal('Import QuickBooks totals', `${p.months ? `<p>${p.months.length} months, ${day(p.from)} to ${day(p.to)}. ${bad ? `<b class="neg">${bad} months do not add up.</b>` : 'Every month adds up.'}</p>`
+    : `<div class="grid">${field('From', 'from', p.from, 'type="date" required')}${field('To', 'to', p.to, 'type="date" required')}</div>`}
     <table><thead><tr><th>Check</th><th class="n">In file</th><th class="n">Added up</th></tr></thead><tbody>${p.checks.map(c => `<tr><td>${names[c.key]}</td><td class="n">${num(c.stated)}</td><td class="n ${c.ok ? 'Paid' : 'neg'}">${num(c.got)}</td></tr>`).join('')}</tbody></table>
     <p class="small mute">${p.lines.length} accounts. This replaces any earlier QuickBooks import for overlapping dates.</p>`, 'Import', async f => {
-      await commit(s => C.importQuickBooks(s, { ...p, from: f.get('from'), to: f.get('to') })); saved('QuickBooks totals imported');
+      await commit(s => C.importQuickBooks(s, p.months ? p : { ...p, from: f.get('from'), to: f.get('to') })); saved('QuickBooks totals imported');
     });
 }
 
@@ -527,8 +544,8 @@ const ACTIONS = {
   unpay: d => modal('Remove this payment?', '<p>The amount will be owing again.</p>', 'Remove', async () => {
     await commit(s => { const x = s[d.kind].find(y => y.id === d.id); x.payments = x.payments.filter(p => p.id !== d.pay); }); saved('Payment removed');
   }, 'danger'),
-  'remove-import': d => modal('Remove these QuickBooks totals?', '<p>They will no longer show in your reports. You can import the CSV again.</p>', 'Remove', async () => {
-    await commit(s => { s.imports = s.imports.filter(m => m.id !== d.id); }); saved('Import removed');
+  'remove-import': () => modal('Remove all QuickBooks figures?', '<p>They will no longer show in your reports. You can import the CSV again.</p>', 'Remove', async () => {
+    await commit(s => { s.imports = []; }); saved('Import removed');
   }, 'danger'),
   whatsapp: async d => {
     const x = saleDoc(d.id), c = contact(x.customerId), bal = C.saleBalance(x), pdf = preparePdf(x);
@@ -553,8 +570,8 @@ const ACTIONS = {
   },
   preset: d => { R.from = d.from; R.to = d.to; render(); },
   'report-csv': () => {
-    const q = v => `"${String(v ?? '').replace(/^([=+\-@])(?!\d)/, "'$1").replace(/"/g, '""')}"`;
-    download(`BwizyBites-${R.kind === 'pl' ? 'profit-and-loss' : 'balance-sheet'}-${R.to}.csv`, '\uFEFF' + reportRows().rows.map(([, n, v]) => q(n) + ',' + q(v)).join('\r\n'), 'text/csv');
+    const x = reportRows(), q = v => `"${String(v ?? '').replace(/^([=+\-@])(?!\d)/, "'$1").replace(/"/g, '""')}"`;
+    download(`BwizyBites-${R.kind === 'pl' ? 'profit-and-loss' : 'balance-sheet'}-${R.to}.csv`, '\uFEFF' + [...(x.columns.length ? [['', '', x.columns]] : []), ...x.rows].map(([, n, vs]) => [n, ...vs].map(q).join(',')).join('\r\n'), 'text/csv');
   },
   product: d => {
     const p = S.products.find(x => x.id === d.id) || {};

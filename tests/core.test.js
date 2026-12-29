@@ -168,3 +168,24 @@ test('a quotation never counts until it becomes an invoice', () => {
   assert.deepEqual(c.checkBackup(old).quotes, []);
   balanced(s);
 });
+
+test('a by-month QuickBooks report gives monthly and yearly figures', () => {
+  const file = `Demo,,,\r\nProfit and Loss by Month,,,\r\nAll Dates,,,\r\n\r\n,Nov 2025,Dec 2025,Jan 2026,Total\r\nIncome,,,,\r\nCake Sales,"100,000.33","50,000.67",,"150,001.00"\r\nTotal Income,"100,000.33","50,000.67",Ush0.00,"Ush150,001.00"\r\nExpenses,,,,\r\nWages,"20,000.00",,,"20,000.00"\r\nTotal Expenses,"20,000.00",Ush0.00,Ush0.00,"Ush20,000.00"\r\nNet Earnings,"80,000.33","50,000.67",Ush0.00,"Ush130,001.00"\r\n"Cash Basis Tuesday, 20 January 2026 11:27 PM GMT+03:00",,,,\r\n`;
+  const s = setup(), p = c.parseQuickBooksPL(file);
+  assert.deepEqual([p.months.length, p.from, p.to], [3, '2025-11-01', '2026-01-20']);
+  // a yearly block for overlapping dates is replaced, not added to
+  c.importQuickBooks(s, { ...c.parseQuickBooksPL(CSV), from: '2025-01-01', to: '2025-12-31' });
+  c.importQuickBooks(s, p); c.importQuickBooks(s, p);
+  assert.equal(s.imports.length, 3);
+  assert.equal(c.profitAndLoss(s, '2025-12-01', '2025-12-31').net, 50001);
+  assert.equal(c.profitAndLoss(s, '2025-01-01', '2025-12-31').net, 130001);
+  const by = c.profitAndLossBy(s, '2025-11-01', '2026-12-31', 'year');
+  assert.deepEqual(by.cols.map(x => x.label), ['2025', '2026']);
+  assert.deepEqual(by.parts.map(x => x.net), [130001, 0]);
+  assert.equal(c.profitAndLossBy(s, '2025-11-01', '2026-01-31', 'month').parts.length, 3);
+  assert.ok(c.coveredByImport(s, '2026-01-05'));
+  assert.equal(c.balanceSheet(s, '2026-12-31').totalEquity, 0);
+  assert.throws(() => c.parseQuickBooksPL(file.replace('"50,000.67",,"150', '"50,000.68",,"150')), /add up across/);
+  assert.throws(() => c.importQuickBooks(s, c.parseQuickBooksPL(file.replace('"80,000.33"', '"80,000.34"'))), /add up/);
+  balanced(s);
+});
