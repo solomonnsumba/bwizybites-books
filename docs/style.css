@@ -104,3 +104,8 @@ body.locked{display:block;background:var(--lav);padding:0}
 .lock h1{text-align:center;margin-bottom:22px}.lock button{width:100%}
 button:disabled{opacity:.6;cursor:wait}
 .lock p{text-align:center;margin:0 auto 20px}
+.tabs{display:flex;gap:4px;border-bottom:2px solid var(--lav);margin-bottom:18px}
+.tabs a{padding:10px 14px;text-decoration:none;font-weight:600;color:var(--mute);border-radius:8px 8px 0 0}
+.tabs a[aria-current]{background:var(--lav);color:var(--deep)}
+.Accepted{color:var(--green)}.Declined,.Expired{color:var(--red)}.Waiting{color:#8a5a00}
+@media screen and (max-width:760px){.doc table:not(.sum) :is(th,td){font-size:13px;padding:8px 3px}}

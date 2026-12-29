@@ -34,6 +34,7 @@ function toast(msg) {
 }
 const go = h => { if (location.hash === h) render(); else location.hash = h; };
 const contact = id => S.contacts.find(c => c.id === id);
+const saleDoc = id => S.sales.find(x => x.id === id) || S.quotes.find(x => x.id === id);
 const acct = id => C.account(S, id);
 const ofType = (...t) => S.accounts.filter(a => t.includes(a.type) && !a.archived);
 const opt = (v, label, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(label)}</option>`;
@@ -138,7 +139,7 @@ function home() {
   const owed = S.sales.filter(d => C.saleBalance(d) > 0).sort((x, y) => (x.due || x.date).localeCompare(y.due || y.date));
   const empty = !S.sales.length && !S.expenses.length && !S.imports.length && !S.transfers.length;
   const stale = !empty && (!S.lastBackup || C.addDays(S.lastBackup, 30) <= t);
-  return head('Bwizy Bites', `<a class="btn primary" href="#/sale/receipt">New receipt</a><a class="btn" href="#/sale/invoice">New invoice</a><a class="btn" href="#/expense">New expense</a>`) +
+  return head('Bwizy Bites', `<a class="btn primary" href="#/sale/receipt">New receipt</a><a class="btn" href="#/sale/invoice">New invoice</a><a class="btn" href="#/sale/quotation">New quotation</a><a class="btn" href="#/expense">New expense</a>`) +
     (empty ? `<div class="note"><p><b>Set up your books.</b> Restore a backup, or import a QuickBooks Profit and Loss CSV.</p>
       <div class="row"><a class="btn primary" href="#/settings">Go to Settings</a></div></div>` : '') +
     (oldEntries() ? '<div class="note"><p><b>This device has older entries that are not in the shared books.</b> Download them, then enter anything missing.</p><div class="row"><button data-act="save-old">Download old entries</button></div></div>' : '') +
@@ -159,10 +160,20 @@ const salesTable = list => `<div class="scroll"><table><thead><tr><th>No.</th><t
 
 const search = `<label class="noprint" style="max-width:360px;margin-bottom:12px">Search<input type="search" id="search" autocomplete="off"></label>`;
 const emptyBox = (text, link, label) => `<div class="empty"><p>${text}</p><a class="btn primary" href="${link}">${label}</a></div>`;
+const salesHead = (page, actions) => head('Sales', actions) + `<div class="tabs noprint">${[['sales', 'Invoices and receipts'], ['quotes', 'Quotations']].map(([p, n]) =>
+  `<a href="#/${p}" ${p === page ? 'aria-current="page"' : ''}>${n}</a>`).join('')}</div>`;
 function sales() {
   const list = [...S.sales].sort((a, b) => b.number - a.number);
-  return head('Sales', `<a class="btn primary" href="#/sale/receipt">New receipt</a><a class="btn" href="#/sale/invoice">New invoice</a>`) +
+  return salesHead('sales', `<a class="btn primary" href="#/sale/receipt">New receipt</a><a class="btn" href="#/sale/invoice">New invoice</a>`) +
     (list.length ? search + salesTable(list) : emptyBox('Use a receipt when the customer pays in full now. Use an invoice for a deposit or later payment.', '#/sale/receipt', 'New receipt'));
+}
+function quotes() {
+  const list = [...S.quotes].sort((a, b) => b.number - a.number);
+  return salesHead('quotes', `<a class="btn primary" href="#/sale/quotation">New quotation</a>`) +
+    (list.length ? search + `<div class="scroll"><table><thead><tr><th>No.</th><th>Customer</th><th class="opt">Date</th><th class="opt">Valid until</th><th>Status</th><th class="n">Total</th></tr></thead><tbody>
+    ${list.map(q => { const st = C.quoteStatus(S, q, today()); return `<tr><td><a href="#/doc/${esc(q.id)}">${esc(C.saleNumber(q))}</a></td><td>${esc(contact(q.customerId)?.name)}</td><td class="opt">${day(q.date)}</td><td class="opt">${day(q.due)}</td>
+      <td><span class="tag ${st}">${st}</span></td><td class="n">${num(C.saleTotal(q))}</td></tr>`; }).join('')}</tbody></table></div>`
+    : emptyBox('Send a price before the customer decides. A quotation is not counted as income or as money owed. When they accept, turn it into an invoice.', '#/sale/quotation', 'New quotation'));
 }
 
 const productKey = l => S.products.find(p => p.name === l.service && p.accountId === l.accountId)?.id;
@@ -174,25 +185,26 @@ function saleLine(l = {}) {
     ${field('Description', 'description', l.description)}${field('Qty', 'qty', l.qty ?? 1, 'inputmode="decimal"')}${money('Price', 'rate', l.rate)}
     <output>0</output><button type="button" class="x" data-remove aria-label="Remove line">×</button></div>`;
 }
-function saleForm(kind, id) {
-  const d = id ? S.sales.find(x => x.id === id) : null;
-  const type = d ? d.type : kind === 'invoice' ? 'invoice' : 'receipt';
-  if ((id && !d) || d?.void) return missing();
-  const inv = type === 'invoice';
+function saleForm(kind, id, quoteId) {
+  const d = id ? saleDoc(id) : null, q = quoteId ? S.quotes.find(x => x.id === quoteId) : null;
+  const type = d ? d.type : ['invoice', 'quotation'].includes(kind) ? kind : 'receipt';
+  if ((id && !d) || d?.void || (quoteId && (!q || C.quoteInvoice(S, q))) || (type === 'quotation' && d && C.quoteInvoice(S, d))) return missing();
+  const inv = type === 'invoice', quote = type === 'quotation';
+  const from = d || q; // a new invoice can start as a copy of an accepted quotation
   const date = d?.date || today();
-  queueMicrotask(() => wireSale(type, d));
-  return head(`${d ? 'Edit' : 'New'} ${type} ${d ? d.number : ''}`) + `<form autocomplete="off">
-    <div class="grid">${pick('Customer', 'customerId', `<option value="">Choose</option>${opts(people('customer'), d?.customerId)}<option value="+">+ New customer</option>`)}
-    ${field('Date', 'date', date, 'type="date" required')}${field('Delivery date', 'shipDate', d ? d.shipDate : date, 'type="date"')}
-    ${inv ? field('Payment due', 'due', d ? d.due : C.addDays(date, 30), 'type="date"') : pick('Paid into', 'accountId', acctOpts(d?.payments[0].accountId, 'cash'))}</div>
-    <div class="lines">${(d?.items || [{}]).map(saleLine).join('')}</div><button type="button" data-add>Add item</button>
-    <div class="sums">${money('Discount', 'discount', d?.discount)}${money('Delivery charge', 'shipping', d?.shipping)}
+  queueMicrotask(() => wireSale(type, d, q));
+  return head(`${d ? 'Edit' : 'New'} ${type} ${d ? C.saleNumber(d) : ''}`) + (q ? `<p class="note">From quotation ${esc(C.saleNumber(q))}. Check the details, then add a deposit if one was paid.</p>` : '') + `<form autocomplete="off">
+    <div class="grid">${pick('Customer', 'customerId', `<option value="">Choose</option>${opts(people('customer'), from?.customerId)}<option value="+">+ New customer</option>`)}
+    ${field('Date', 'date', date, 'type="date" required')}${field('Delivery date', 'shipDate', from ? from.shipDate : quote ? '' : date, 'type="date"')}
+    ${quote ? field('Valid until', 'due', d ? d.due : C.addDays(date, 14), 'type="date"') : inv ? field('Payment due', 'due', d ? d.due : C.addDays(date, 30), 'type="date"') : pick('Paid into', 'accountId', acctOpts(d?.payments[0].accountId, 'cash'))}</div>
+    <div class="lines">${(from?.items || [{}]).map(saleLine).join('')}</div><button type="button" data-add>Add item</button>
+    <div class="sums">${money('Discount', 'discount', from?.discount)}${money('Delivery charge', 'shipping', from?.shipping)}
       <div class="total"><span>Total</span><span id="total"></span></div>
       ${inv && !d ? pick('Payment now', 'payNow', opt('none', 'No payment yet') + opt('deposit', 'Deposit') + opt('full', 'Full payment'))
         + `<div id="dep" hidden>${money('Deposit amount', 'deposit')}</div><div id="into" hidden>${pick('Paid into', 'accountId', acctOpts('', 'cash'))}</div>` : ''}</div>
-    <label>Note on the ${type}<textarea name="notes" rows="2">${esc(d?.notes)}</textarea></label>
-    ${historicalBox(d?.historical, 'sale')}<p class="err" role="alert"></p>
-    <div class="row"><button class="primary">Save ${type}</button><a class="btn x" href="${d ? '#/doc/' + esc(d.id) : '#/sales'}">Cancel</a></div></form>`;
+    <label>Note on the ${type}<textarea name="notes" rows="2">${esc(from?.notes)}</textarea></label>
+    ${quote ? '' : historicalBox(d?.historical, 'sale')}<p class="err" role="alert"></p>
+    <div class="row"><button class="primary">Save ${type}</button><a class="btn x" href="${from ? '#/doc/' + esc(from.id) : quote ? '#/quotes' : '#/sales'}">Cancel</a></div></form>`;
 }
 function wireLines(form, make, recalc) {
   const box = $('.lines', form);
@@ -201,11 +213,11 @@ function wireLines(form, make, recalc) {
   form.addEventListener('input', recalc);
 }
 const val = (row, name) => $(`[name=${name}]`, row).value.trim();
-function wireSale(type, d) {
+function wireSale(type, d, q) {
   const form = $('form', main);
   if (!form) return;
   wirePeople(form.elements.customerId, 'customer');
-  wireHistorical(form, !d);
+  if (type !== 'quotation') wireHistorical(form, !d);
   const f = n => form.elements[n];
   const recalc = () => {
     let t = 0;
@@ -234,13 +246,18 @@ function wireSale(type, d) {
     const doc = { ...d, type, customerId: fd.get('customerId'), date: fd.get('date'), shipDate: fd.get('shipDate'), due: fd.get('due') || '', items,
       discount: readMoney(fd.get('discount'), 'Discount'), shipping: readMoney(fd.get('shipping'), 'Delivery'), notes: fd.get('notes').trim(),
       historical: !!fd.get('historical'), payments: d?.payments || [] };
+    if (type === 'quotation') {
+      const out = await commit(s => { C.mustMatch(s.quotes.find(x => x.id === d?.id), d); return C.saveQuote(s, doc); });
+      toast(`Saved quotation ${C.saleNumber(out)}`); return go('#/doc/' + out.id);
+    }
+    if (q) doc.quoteId = q.id;
     if (type === 'receipt') doc.payments = [{ accountId: fd.get('accountId') }];
     else if (!d) {
       const now = fd.get('payNow'), dep = now === 'deposit' ? readMoney(fd.get('deposit'), 'Deposit') : now === 'full' ? C.saleTotal(doc) : 0;
       if (now === 'deposit' && !dep) throw new Error('Enter the deposit amount.');
       if (dep) doc.payments = [{ id: C.uid(), date: doc.date, accountId: fd.get('accountId'), amount: dep, note: now === 'full' ? 'Payment' : 'Deposit' }];
     }
-    const out = await commit(s => { C.mustMatch(s.sales.find(x => x.id === d?.id), d); return C.saveSale(s, doc); });
+    const out = await commit(s => { C.mustMatch(s.sales.find(x => x.id === d?.id), d); if (q) C.mustMatch(s.quotes.find(x => x.id === q.id), q); return C.saveSale(s, doc); });
     toast(`Saved ${type} ${out.number}`); go('#/doc/' + out.id);
   });
 }
@@ -259,28 +276,33 @@ function preparePdf(d) {
   return ready;
 }
 function docPage(id) {
-  const d = S.sales.find(x => x.id === id);
+  const d = saleDoc(id);
   if (!d) return missing();
   preparePdf(d);
-  const c = contact(d.customerId) || {}, b = S.business, inv = d.type === 'invoice', bal = C.saleBalance(d);
+  const c = contact(d.customerId) || {}, b = S.business, inv = d.type === 'invoice', quote = d.type === 'quotation', bal = C.saleBalance(d);
   const who = `<b>${esc(c.name)}</b><div class="pre">${esc(c.address)}</div>`;
   const methods = [...new Set(d.payments.map(p => acct(p.accountId)?.name))].join(', ');
   const r = (k, v) => `<tr><td class="k">${k}</td><td class="n">${num(v)}</td></tr>`;
-  return `<div class="head noprint"><a href="#/sales">Back to sales</a><div class="row">
-      ${!d.void && bal > 0 ? `<button class="primary" data-act="pay-sale" data-id="${esc(d.id)}">Record payment</button>` : ''}
+  const st = quote && C.quoteStatus(S, d, today()), made = quote && C.quoteInvoice(S, d), source = d.quoteId && S.quotes.find(x => x.id === d.quoteId);
+  const title = quote ? 'Quotation' : inv ? 'Invoice' : 'Receipt';
+  return `<div class="head noprint"><a href="#/${quote ? 'quotes' : 'sales'}">Back to ${quote ? 'quotations' : 'sales'}</a><div class="row">
+      ${quote && !made && !d.declined ? `<a class="btn primary" href="#/sale/invoice/${esc(d.id)}">Accepted: make invoice</a>` : ''}
+      ${!quote && !d.void && bal > 0 ? `<button class="primary" data-act="pay-sale" data-id="${esc(d.id)}">Record payment</button>` : ''}
       <button data-act="print">Print or save PDF</button><button data-act="whatsapp" data-id="${esc(d.id)}">WhatsApp PDF</button>
-      ${d.void ? '' : `<a class="btn" href="#/edit/${esc(d.id)}">Edit</a><button class="danger" data-act="void-sale" data-id="${esc(d.id)}">Void</button>`}</div></div>
+      ${quote ? (made ? '' : `<a class="btn" href="#/edit/${esc(d.id)}">Edit</a><button data-act="decline" data-id="${esc(d.id)}">${d.declined ? 'Reopen' : 'Mark declined'}</button>`) : d.void ? '' : `<a class="btn" href="#/edit/${esc(d.id)}">Edit</a><button class="danger" data-act="void-sale" data-id="${esc(d.id)}">Void</button>`}</div></div>
     ${d.historical ? '<p class="note noprint">Record only. This sale is already counted in the QuickBooks totals.</p>' : ''}
+    ${quote ? `<p class="note noprint"><b>${st}.</b> ${made ? `See <a href="#/doc/${esc(made.id)}">invoice ${esc(made.number)}</a>.` : 'This is an offer. It is not counted as income or as money owed.'}</p>` : ''}
+    ${source ? `<p class="noprint">From <a href="#/doc/${esc(source.id)}">quotation ${esc(C.saleNumber(source))}</a></p>` : ''}
     <article class="doc"><div class="top"><div><b style="font-size:19px">${esc(b.name)}</b><div class="pre small">${esc([b.address, b.phone, b.email].filter(Boolean).join('\n'))}</div></div><img src="logo-round.png" alt="Bwizy Bites logo"></div>
-    <h1>${inv ? 'Invoice' : 'Sales receipt'}</h1>
-    <div class="meta"><div><div class="k">Bill to</div>${who}</div><div><div class="k">Ship to</div>${who}</div>
-      <dl><dt>${inv ? 'Invoice' : 'Receipt'} no.</dt><dd>${esc(d.number)}</dd><dt>Date</dt><dd>${day(d.date)}</dd>${d.shipDate ? `<dt>Ship date</dt><dd>${day(d.shipDate)}</dd>` : ''}${d.due ? `<dt>Due date</dt><dd>${day(d.due)}</dd>` : ''}${methods ? `<dt>Payment method</dt><dd>${esc(methods)}</dd>` : ''}</dl></div>
+    <h1>${title === 'Receipt' ? 'Sales receipt' : title}</h1>
+    <div class="meta"><div><div class="k">${quote ? 'Quotation for' : 'Bill to'}</div>${who}</div><div>${quote ? '' : `<div class="k">Ship to</div>${who}`}</div>
+      <dl><dt>${title} no.</dt><dd>${esc(C.saleNumber(d))}</dd><dt>Date</dt><dd>${day(d.date)}</dd>${d.shipDate ? `<dt>${quote ? 'Delivery date' : 'Ship date'}</dt><dd>${day(d.shipDate)}</dd>` : ''}${d.due ? `<dt>${quote ? 'Valid until' : 'Due date'}</dt><dd>${day(d.due)}</dd>` : ''}${methods ? `<dt>Payment method</dt><dd>${esc(methods)}</dd>` : ''}</dl></div>
     <table><thead><tr><th>Item</th><th>Description</th><th class="n">Qty</th><th class="n">Rate</th><th class="n">Amount</th></tr></thead><tbody>
       ${d.items.map(l => `<tr><td>${esc(l.service)}</td><td>${esc(l.description)}</td><td class="n">${esc(l.qty)}</td><td class="n">${num(l.rate)}</td><td class="n">${num(C.lineAmount(l))}</td></tr>`).join('')}</tbody></table>
     <table class="sum"><tbody>${d.discount || d.shipping ? r('Subtotal', C.subtotal(d)) : ''}${d.discount ? r('Discount', -d.discount) : ''}${d.shipping ? r('Delivery', d.shipping) : ''}
-      ${r('Total', C.saleTotal(d))}${inv ? C.paymentList(d).map(p => r(p.label + (p.date ? `, ${day(p.date)}` : ''), p.amount)).join('') : r('Amount received', C.paid(d))}
-      <tr class="due"><td>Balance due</td><td class="n">${ush(bal)}</td></tr></tbody></table>
-    ${d.void ? '<div class="stamp v">VOID</div>' : bal === 0 ? '<div class="stamp">PAID</div>' : ''}
+      ${quote ? '' : r('Total', C.saleTotal(d)) + (inv ? C.paymentList(d).map(p => r(p.label + (p.date ? `, ${day(p.date)}` : ''), p.amount)).join('') : r('Amount received', C.paid(d)))}
+      <tr class="due"><td>${quote ? 'Total' : 'Balance due'}</td><td class="n">${ush(bal)}</td></tr></tbody></table>
+    ${d.void ? '<div class="stamp v">VOID</div>' : !quote && bal === 0 ? '<div class="stamp">PAID</div>' : ''}
     ${d.notes ? `<p class="pre">${esc(d.notes)}</p>` : ''}${b.footer ? `<p class="small mute pre">${esc(b.footer)}</p>` : ''}</article>
     ${inv && d.payments.length && !d.historical ? `<div class="noprint"><h2>Payments</h2>${paymentsTable('sales', d)}</div>` : ''}`;
 }
@@ -496,6 +518,10 @@ const ACTIONS = {
   transfer: d => transferDialog(d.id), opening: () => transferDialog(null, true),
   contact: d => contactDialog(d.kind, d.id, () => saved('Saved')),
   'pay-sale': d => payDialog('sales', d.id), 'pay-expense': d => payDialog('expenses', d.id),
+  decline: async d => {
+    const q = await commit(s => { const x = s.quotes.find(y => y.id === d.id); if (C.quoteInvoice(s, x)) throw new Error('This quotation already has an invoice.'); x.declined = !x.declined; return x; });
+    saved(q.declined ? 'Marked as declined' : 'Quotation reopened');
+  },
   'void-sale': d => confirmVoid('sales', d.id, 'number ' + S.sales.find(x => x.id === d.id).number),
   'void-expense': d => confirmVoid('expenses', d.id, 'this expense'),
   unpay: d => modal('Remove this payment?', '<p>The amount will be owing again.</p>', 'Remove', async () => {
@@ -505,7 +531,7 @@ const ACTIONS = {
     await commit(s => { s.imports = s.imports.filter(m => m.id !== d.id); }); saved('Import removed');
   }, 'danger'),
   whatsapp: async d => {
-    const x = S.sales.find(y => y.id === d.id), c = contact(x.customerId), bal = C.saleBalance(x), pdf = preparePdf(x);
+    const x = saleDoc(d.id), c = contact(x.customerId), bal = C.saleBalance(x), pdf = preparePdf(x);
     if (!pdf.file) toast('Making the PDF. This takes longer the first time.');
     const file = pdf.file || await pdf.work;
     const mobile = /Android|iPhone|iPad/i.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -520,7 +546,7 @@ const ACTIONS = {
     download(file.name, file, 'application/pdf');
     let phone = (c.phone || '').replace(/\D/g, '');
     if (/^0\d{9}$/.test(phone)) phone = '256' + phone.slice(1);
-    const text = `Hello ${c.name}, here is your ${x.type} ${x.number} from ${S.business.name}. ${x.void ? 'It has been cancelled.' : bal ? 'Balance due: ' + ush(bal) + '.' : 'Paid in full. Thank you!'}`;
+    const text = `Hello ${c.name}, here is your ${x.type} ${C.saleNumber(x)} from ${S.business.name}. ${x.type === 'quotation' ? 'Total: ' + ush(C.saleTotal(x)) + (x.due ? '. Valid until ' + day(x.due) : '') + '.' : x.void ? 'It has been cancelled.' : bal ? 'Balance due: ' + ush(bal) + '.' : 'Paid in full. Thank you!'}`;
     modal('Send the PDF on WhatsApp', `<p><b>${esc(file.name)}</b> is saved in your downloads.</p><p>Open the chat, then drag the file into it, or use the attach button.</p>`, 'Open WhatsApp', () => {
       open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
     });
@@ -596,17 +622,17 @@ function gate() {
 }
 
 // ---------- Router ----------
-const ROUTES = { '': home, sales, sale: saleForm, edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings };
-const SECTION = { sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
+const ROUTES = { '': home, sales, quotes, sale: (kind, quoteId) => saleForm(kind, null, quoteId), edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings };
+const SECTION = { quotes: 'sales', sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
 function render() {
   if (status !== 'ready') return gate();
   $('#nav').hidden = false; document.body.classList.remove('locked');
-  const [page = '', a] = location.hash.replace(/^#\/?/, '').split('/');
+  const [page = '', a, b] = location.hash.replace(/^#\/?/, '').split('/');
   const current = '#/' + (SECTION[page] || page);
   $('#nav').innerHTML = `<img src="logo.jpg" alt="Bwizy Bites">` + NAV.map(([h, n]) => `<a href="${h}" ${h === current ? 'aria-current="page"' : ''}>${n}</a>`).join('');
-  main.innerHTML = (info.offline ? '<p class="note noprint">You are offline. You can look at the books, but saving needs the internet.</p>' : '') + (Object.hasOwn(ROUTES, page) ? ROUTES[page] : missing)(a);
-  const d = page === 'doc' && S.sales.find(x => x.id === a);
-  document.title = d ? `Bwizy Bites ${d.type} ${d.number}` : 'Bwizy Bites Books';
+  main.innerHTML = (info.offline ? '<p class="note noprint">You are offline. You can look at the books, but saving needs the internet.</p>' : '') + (Object.hasOwn(ROUTES, page) ? ROUTES[page] : missing)(a, b);
+  const d = page === 'doc' && saleDoc(a);
+  document.title = d ? `Bwizy Bites ${d.type} ${C.saleNumber(d)}` : 'Bwizy Bites Books';
 }
 addEventListener('hashchange', () => { if (dialog.open) dialog.close(); render(); scrollTo(0, 0); });
 render();

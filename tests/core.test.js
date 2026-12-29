@@ -145,3 +145,26 @@ test('payments are named deposit, installment, final or full', () => {
   assert.equal(c.paymentList(f)[0].label, 'Full payment');
   balanced(s);
 });
+
+test('a quotation never counts until it becomes an invoice', () => {
+  const s = setup();
+  const q = c.saveQuote(s, { ...invoice(), due: '2027-01-24' });
+  assert.equal(c.saleNumber(q), 'Q-001');
+  assert.equal(s.nextNumber, 1001);
+  assert.equal(c.journal(s).length, 0);
+  assert.equal(c.quoteStatus(s, q, '2027-01-12'), 'Waiting');
+  assert.equal(c.quoteStatus(s, q, '2027-02-12'), 'Expired');
+  const d = c.saveSale(s, invoice({ quoteId: q.id }));
+  assert.equal(d.number, 1001);
+  assert.equal(c.balances(s).ar, 100000);
+  assert.equal(c.quoteStatus(s, q, '2027-02-12'), 'Accepted');
+  assert.throws(() => c.saveSale(s, invoice({ quoteId: q.id })), /already has an invoice/);
+  assert.throws(() => c.saveQuote(s, q), /already has an invoice/);
+  s.sales[0].void = true;
+  assert.equal(c.quoteStatus(s, q, '2027-01-12'), 'Waiting');
+  assert.equal(c.saveQuote(s, invoice()).number, 2);
+  assert.equal(c.canon(c.fromRecords(c.toRecords(s))), c.canon(s));
+  const old = structuredClone(s); delete old.quotes;
+  assert.deepEqual(c.checkBackup(old).quotes, []);
+  balanced(s);
+});

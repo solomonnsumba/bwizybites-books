@@ -31,7 +31,7 @@ export async function salePdf(d, { business, customer, methods }) {
   for (const [data, style] of [[regular, 'normal'], [bold, 'bold']]) {
     pdf.addFileToVFS(`Noto-${style}.ttf`, data); pdf.addFont(`Noto-${style}.ttf`, 'Noto', style);
   }
-  const inv = d.type === 'invoice', L = 16, RIGHT = 194, INK = '#1c2340', MUTE = '#5d6480', BLUE = '#0047bb';
+  const inv = d.type === 'invoice', quote = d.type === 'quotation', title = quote ? 'Quotation' : inv ? 'Invoice' : 'Receipt', L = 16, RIGHT = 194, INK = '#1c2340', MUTE = '#5d6480', BLUE = '#0047bb';
   const LEAD = 0.48; // line height in mm for each point of text size
   let y = 20;
   const split = (t, size, width, style = 'normal') => { pdf.setFont('Noto', style).setFontSize(size); return clean(t) ? pdf.splitTextToSize(clean(t), width) : []; };
@@ -47,12 +47,12 @@ export async function salePdf(d, { business, customer, methods }) {
   y = put(business.name, L, y, { size: 14, style: 'bold', width: 130 });
   y = put([business.address, business.phone, business.email].filter(Boolean).join('\n'), L, y, { size: 9, width: 130 });
   y = Math.max(y, 52) + 6;
-  y = put(inv ? 'Invoice' : 'Sales receipt', L, y, { size: 18, style: 'bold', color: BLUE }) + 1;
+  y = put(title === 'Receipt' ? 'Sales receipt' : title, L, y, { size: 18, style: 'bold', color: BLUE }) + 1;
 
   const top = y;
   const party = (label, x) => put(customer.address, x, put(customer.name, x, put(label, x, top, { size: 9, color: MUTE }), { style: 'bold', width: 50 }), { width: 50 });
-  let low = Math.max(party('Bill to', L), party('Ship to', 72)), my = top;
-  for (const [k, v] of [[inv ? 'Invoice no.' : 'Receipt no.', d.number], ['Date', day(d.date)], ['Ship date', day(d.shipDate)], ['Due date', day(d.due)], ['Payment method', methods]]) {
+  let low = Math.max(party(quote ? 'Quotation for' : 'Bill to', L), quote ? 0 : party('Ship to', 72)), my = top;
+  for (const [k, v] of [[title + ' no.', C.saleNumber(d)], ['Date', day(d.date)], [quote ? 'Delivery date' : 'Ship date', day(d.shipDate)], [quote ? 'Valid until' : 'Due date', day(d.due)], ['Payment method', methods]]) {
     if (!v) continue;
     put(k, 128, my, { size: 9, color: MUTE });
     my = put(v, 158, my, { width: 36 }) + 0.6;
@@ -82,26 +82,27 @@ export async function salePdf(d, { business, customer, methods }) {
   if (d.discount || d.shipping) sums.push(['Subtotal', C.subtotal(d)]);
   if (d.discount) sums.push(['Discount', -d.discount]);
   if (d.shipping) sums.push(['Delivery', d.shipping]);
-  sums.push(['Total', C.saleTotal(d)]);
-  if (!inv) sums.push(['Amount received', C.paid(d)]);
+  if (!quote) sums.push(['Total', C.saleTotal(d)]);
+  if (quote) { /* nothing is owed yet */ }
+  else if (!inv) sums.push(['Amount received', C.paid(d)]);
   else for (const p of C.paymentList(d)) sums.push([p.label + (p.date ? `, ${day(p.date)}` : ''), p.amount]);
   room(Math.min(sums.length, 12) * 7 + 26);
   y += 2;
   for (const [k, v] of sums) { room(7); put(k, 110, y, { color: MUTE }); put(num(v), COLS.amount, y, { align: 'right' }); y += 7; }
-  pdf.setDrawColor('#999999').setLineDashPattern([1, 1], 0).line(108, y - 3, RIGHT, y - 3).setLineDashPattern([], 0);
+  if (sums.length) pdf.setDrawColor('#999999').setLineDashPattern([1, 1], 0).line(108, y - 3, RIGHT, y - 3).setLineDashPattern([], 0);
   y += 5;
   room(20);
   const due = C.saleBalance(d);
-  put('Balance due', 110, y, { size: 14, style: 'bold' }); put('Ush ' + num(due), COLS.amount, y, { size: 14, style: 'bold', align: 'right' });
+  put(quote ? 'Total' : 'Balance due', 110, y, { size: 14, style: 'bold' }); put('Ush ' + num(due), COLS.amount, y, { size: 14, style: 'bold', align: 'right' });
   y += 10;
-  if (d.void || due === 0) put(d.void ? 'VOID' : 'PAID', COLS.amount, y, { size: 17, style: 'bold', align: 'right', color: d.void ? '#b3261e' : '#157347' });
+  if (!quote && (d.void || due === 0)) put(d.void ? 'VOID' : 'PAID', COLS.amount, y, { size: 17, style: 'bold', align: 'right', color: d.void ? '#b3261e' : '#157347' });
   y += 12;
   for (const [t, o] of [[d.notes, { width: 170 }], [business.footer, { width: 170, size: 9, color: MUTE }]]) {
     if (!clean(t)) continue;
     room(split(t, o.size || 10, 170).length * 4.8);
     y = put(t, L, y, o) + 3;
   }
-  const name = `${clean(business.name)} ${d.type} ${d.number}`;
+  const name = `${clean(business.name)} ${d.type} ${C.saleNumber(d)}`;
   pdf.setProperties({ title: name });
   return new File([pdf.output('blob')], name.replace(/[^\w .-]/g, '') + '.pdf', { type: 'application/pdf' });
 }

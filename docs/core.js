@@ -41,7 +41,7 @@ export function newState() {
       { id: 'fondant', name: 'Fondant Cake', accountId: 'cake-sales', rate: 0 },
       { id: 'cookies', name: 'Cookies', accountId: 'cookie-sales', rate: 0 },
     ],
-    contacts: [], sales: [], expenses: [], transfers: [], imports: [],
+    contacts: [], quotes: [], sales: [], expenses: [], transfers: [], imports: [],
     lastBackup: null,
   };
 }
@@ -105,10 +105,8 @@ function checkPayments(s, doc, total) {
   need(paid(doc) <= total, 'Payments come to more than the total.');
 }
 
-// Invoices and receipts share one number sequence, as QuickBooks did.
-export function saveSale(s, input) {
-  const d = structuredClone(input);
-  need(d.type === 'invoice' || d.type === 'receipt', 'Choose invoice or receipt.');
+// Checks shared by quotations, invoices and receipts.
+function checkItems(s, d) {
   need(isDate(d.date), 'Enter a valid date.');
   need(s.contacts.some(c => c.id === d.customerId), 'Choose a customer.');
   need(d.items.length, 'Add at least one item.');
@@ -118,11 +116,40 @@ export function saveSale(s, input) {
     need(whole(l.rate) && l.rate >= 0, 'Prices must be whole shillings.');
     need(account(s, l.accountId)?.type === 'income', 'Each item needs an income account.');
   }
-  d.discount ||= 0; d.shipping ||= 0; d.payments ||= [];
+  d.discount ||= 0; d.shipping ||= 0;
   need(whole(d.discount) && d.discount >= 0 && whole(d.shipping) && d.shipping >= 0, 'Discount and delivery must be whole shillings.');
   need(d.discount <= subtotal(d), 'The discount is more than the items.');
+  need(saleTotal(d) > 0, 'The total must be more than zero.');
+}
+
+// A quotation is only an offer. It is kept apart from sales, so it never reaches the journal,
+// the reports or what customers owe. It has its own numbers, which leaves no gaps in the invoices.
+export const saleNumber = d => (d.type === 'quotation' ? `Q-${String(d.number).padStart(3, '0')}` : String(d.number));
+export const quoteInvoice = (s, q) => s.sales.find(d => d.quoteId === q.id && !d.void);
+export function quoteStatus(s, q, today) {
+  if (quoteInvoice(s, q)) return 'Accepted';
+  if (q.declined) return 'Declined';
+  return q.due && q.due < today ? 'Expired' : 'Waiting';
+}
+export function saveQuote(s, input) {
+  const q = { ...structuredClone(input), type: 'quotation', payments: [], historical: false };
+  checkItems(s, q);
+  need(!q.due || isDate(q.due) && q.due >= q.date, 'The quotation must be valid until its date or later.');
+  if (!q.id) q.id = uid();
+  need(!quoteInvoice(s, q), 'This quotation already has an invoice.');
+  q.number = s.quotes.find(x => x.id === q.id)?.number ?? Math.max(0, ...s.quotes.map(x => x.number)) + 1;
+  upsert(s.quotes, q);
+  return q;
+}
+
+// Invoices and receipts share one number sequence, as QuickBooks did.
+export function saveSale(s, input) {
+  const d = structuredClone(input);
+  need(d.type === 'invoice' || d.type === 'receipt', 'Choose invoice or receipt.');
+  checkItems(s, d);
+  d.payments ||= [];
   const total = saleTotal(d);
-  need(total > 0, 'The total must be more than zero.');
+  if (d.quoteId) need(!s.sales.some(x => x.quoteId === d.quoteId && !x.void && x.id !== d.id), 'This quotation already has an invoice.');
   if (d.type === 'receipt') {
     needCash(s, d.payments[0]?.accountId);
     d.payments = [{ id: d.payments[0].id || uid(), date: d.date, accountId: d.payments[0].accountId, amount: total, note: 'Payment' }];
@@ -400,7 +427,8 @@ export function importQuickBooks(s, parsed) {
 export const coveredByImport = (s, date) => s.imports.some(m => m.from <= date && date <= m.to);
 
 export function checkBackup(data) {
-  const lists = ['accounts', 'products', 'contacts', 'sales', 'expenses', 'transfers', 'imports'];
+  if (data && typeof data === 'object') data.quotes ??= []; // backups made before quotations existed
+  const lists = ['quotes', 'accounts', 'products', 'contacts', 'sales', 'expenses', 'transfers', 'imports'];
   need(data?.version === 1 && data.business && whole(data.nextNumber) && lists.every(k => Array.isArray(data[k])),
     'This is not a Bwizy Bites backup file.');
   const ids = new Set(data.accounts.map(a => a.id));
@@ -414,7 +442,7 @@ export function checkBackup(data) {
 }
 
 // ---------- Database records ----------
-const LISTS = ['accounts', 'products', 'contacts', 'sales', 'expenses', 'transfers', 'imports'];
+const LISTS = ['accounts', 'products', 'contacts', 'quotes', 'sales', 'expenses', 'transfers', 'imports'];
 // Same text for the same data, whatever order the fields come in.
 export const canon = v => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
   ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x));
