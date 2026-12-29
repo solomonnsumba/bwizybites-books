@@ -88,13 +88,24 @@ function onForm(form, fn) {
 }
 const saved = msg => { toast(msg); render(); };
 
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const two = n => String(n).padStart(2, '0');
+const dayMonth = md => (C.isMonthDay(md) ? `${+md.slice(3)} ${MONTHS[+md.slice(0, 2) - 1]}` : '');
+const dayMonthField = (label, name, v = '') => `<fieldset class="dm"><legend>${label}</legend>
+  <select name="${name}-d" aria-label="${label}, day">${opt('', 'Day', '')}${Array.from({ length: 31 }, (_, i) => opt(two(i + 1), i + 1, v.slice(3))).join('')}</select>
+  <select name="${name}-m" aria-label="${label}, month">${opt('', 'Month', '')}${MONTHS.map((m, i) => opt(two(i + 1), m, v.slice(0, 2))).join('')}</select></fieldset>`;
 function contactDialog(kind, id, done) {
   const c = contact(id) || { kind };
   modal(`${id ? 'Edit' : 'New'} ${kind}`,
     `${field('Name', 'name', c.name, 'required maxlength="120"')}<div class="grid" style="margin-top:14px">${field('Phone', 'phone', c.phone, 'type="tel"')}${field('Email', 'email', c.email, 'type="email"')}</div>
+     ${kind === 'customer' ? `<div class="grid">${dayMonthField('Birthday', 'birthday', c.birthday)}${dayMonthField('Wedding anniversary', 'anniversary', c.anniversary)}</div>` : ''}
      <label>Address<textarea name="address" rows="2">${esc(c.address)}</textarea></label>`, 'Save', async f => {
-      const item = { id: id || C.uid(), kind, ...Object.fromEntries(['name', 'phone', 'email', 'address'].map(k => [k, f.get(k).trim()])) };
+      const item = { ...c, id: id || C.uid(), kind, ...Object.fromEntries(['name', 'phone', 'email', 'address'].map(k => [k, f.get(k).trim()])) };
       if (!item.name) throw new Error('Enter a name.');
+      if (kind === 'customer') for (const k of ['birthday', 'anniversary']) {
+        const d = f.get(k + '-d'), m = f.get(k + '-m');
+        if (d || m) { if (!C.isMonthDay(`${m}-${d}`)) throw new Error(`Choose a real day and month for the ${k}.`); item[k] = `${m}-${d}`; } else delete item[k];
+      }
       await commit(s => { const i = s.contacts.findIndex(x => x.id === item.id); C.mustMatch(s.contacts[i], id ? c : null); if (i < 0) s.contacts.push(item); else s.contacts[i] = item; });
       done(item);
     });
@@ -128,16 +139,55 @@ function wireHistorical(form, isNew) {
 
 // ---------- Pages ----------
 const NAV = [['#/', 'Home'], ['#/sales', 'Sales'], ['#/expenses', 'Expenses'], ['#/money', 'Money'], ['#/people', 'People'], ['#/reports', 'Reports'], ['#/settings', 'Settings']];
-const head = (title, actions = '') => `<div class="head"><h1>${esc(title)}</h1><div class="row noprint">${actions}</div></div>`;
+const ahead = () => S.business.remindDays || 14;
+const bell = () => {
+  const n = C.reminders(S, today(), ahead()).length;
+  return `<a class="bell noprint" href="#/reminders" aria-label="Reminders: ${n}"><svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="M6 10a6 6 0 0 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20.500a2.200 2.200 0 0 0 4 0"/></svg>${n ? `<b>${n}</b>` : ''}</a>`;
+};
+const head = (title, actions = '') => `<div class="head"><div class="row"><h1>${esc(title)}</h1>${bell()}</div><div class="row noprint">${actions}</div></div>`;
 const cashTiles = b => `<div class="cash">${S.accounts.filter(a => a.type === 'cash' && (!a.archived || b[a.id])).map(a =>
   `<a href="#/money/${esc(a.id)}">${esc(a.name)}<b class="${b[a.id] < 0 ? 'neg' : ''}"><small>${b[a.id] < 0 ? '-' : ''}Ush</small> ${num(Math.abs(b[a.id]))}</b></a>`).join('')}</div>`;
 
 const oldEntries = () => { const o = oldBooks(); return o && (o.transfers.length || o.expenses.length || o.sales.some(d => !d.historical)); };
+// ---------- Reminders ----------
+const when = n => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : n > 0 ? `in ${n} days` : n === -1 ? '1 day ago' : `${-n} days ago`);
+const its = name => `${name}'s`;
+function describe(x) {
+  const c = contact(x.contactId) || {}, d = x.docId && (saleDoc(x.docId) || S.expenses.find(e => e.id === x.docId)), from = S.business.name;
+  const on = x.date.slice(5), money = d && x.kind !== 'bill' && x.kind !== 'quote' ? ush(C.saleBalance(d)) : '';
+  switch (x.kind) {
+    case 'birthday': case 'anniversary': {
+      const what = x.kind === 'birthday' ? 'birthday' : 'wedding anniversary';
+      return { title: `${its(c.name)} ${what}`, text: `${dayMonth(on)}, ${when(x.days)}`, done: 'Done', contact: c, text2: x.days === 0
+        ? `Hello from ${from}! Happy ${what} to ${c.name}! We hope the day is a sweet one.`
+        : `Hello from ${from}! ${its(c.name)} ${what} is coming up on ${dayMonth(on)}. Would you like us to bake something special for the day?` };
+    }
+    case 'delivery': return { title: `Deliver to ${c.name}`, text: `${day(x.date)}, ${when(x.days)}: ${d.items.map(l => `${l.qty} x ${l.service}`).join(', ')}`, href: '#/doc/' + d.id, done: 'Done' };
+    case 'invoice': return { title: `${c.name} owes ${money}`, text: `Invoice ${d.number} was due ${when(x.days)}`.replace(/was due (in|today|tomorrow)/, 'is due $1'), late: x.days < 0, href: '#/doc/' + d.id, contact: c,
+      text2: `Hello ${c.name}, this is a reminder from ${from}. Invoice ${d.number} has a balance of ${money}, due ${day(x.date)}. Thank you!` };
+    case 'quote': return { title: `Follow up with ${c.name}`, text: `Quotation ${C.saleNumber(d)} for ${ush(C.saleTotal(d))} ends ${when(x.days)}`, href: '#/doc/' + d.id, contact: c,
+      text2: `Hello ${c.name}, this is ${from}. Quotation ${C.saleNumber(d)} for ${ush(C.saleTotal(d))} is valid until ${day(x.date)}. Would you like to go ahead?` };
+    case 'bill': return { title: `Pay ${c.name}: ${ush(C.expenseBalance(d))}`, text: `Unpaid since ${day(x.date)}`, late: true, href: '#/expense/' + d.id };
+  }
+}
+const reminderList = list => `<ul class="reminders">${list.map(x => { const r = describe(x); return `<li><div><b class="${r.late ? 'neg' : ''}">${r.href ? `<a href="${esc(r.href)}">${esc(r.title)}</a>` : esc(r.title)}</b><span class="${x.days === 0 ? 'now' : 'mute'}">${esc(r.text)}</span></div>
+  <div class="row">${r.contact ? (r.contact.phone ? `<button data-act="remind-wa" data-key="${esc(x.key)}">WhatsApp</button>` : `<button data-act="contact" data-kind="customer" data-id="${esc(r.contact.id)}">Add phone</button>`) : ''}
+  <button data-act="hide" data-key="${esc(x.key)}">${r.done || 'Later'}</button></div></li>`; }).join('')}</ul>`;
+function remindersPage() {
+  const t = today(), list = C.reminders(S, t, ahead()), all = C.celebrations(S, t);
+  return head('Reminders') + (list.length ? reminderList(list) : '<p class="mute">Nothing needs attention right now.</p>') +
+    `<p class="small mute">Celebrations show ${ahead()} days ahead. You can change this in <a href="#/settings">Settings</a>. Done hides a celebration until next year. Later hides a reminder for three days. Both apply for everyone.</p>
+    <h2>All birthdays and anniversaries</h2>${all.length ? `${search}<table><thead><tr><th>Date</th><th>Customer</th><th>Occasion</th><th class="opt">Phone</th></tr></thead><tbody>${all.map(x => { const c = contact(x.contactId); return `<tr><td>${dayMonth(c[x.kind])}</td>
+      <td><button class="link" data-act="contact" data-kind="customer" data-id="${esc(c.id)}">${esc(c.name)}</button></td><td>${x.kind === 'birthday' ? 'Birthday' : 'Anniversary'}</td><td class="opt">${esc(c.phone)}</td></tr>`; }).join('')}</tbody></table>`
+      : '<p class="mute">Add a birthday or wedding anniversary to a customer under People.</p>'}`;
+}
+
 function home() {
   const t = today(), b = C.balances(S, t), year = t.slice(0, 4);
   const p = C.profitAndLoss(S, `${year}-01-01`, `${year}-12-31`, 'cash');
   const owed = S.sales.filter(d => C.saleBalance(d) > 0).sort((x, y) => (x.due || x.date).localeCompare(y.due || y.date));
   const empty = !S.sales.length && !S.expenses.length && !S.imports.length && !S.transfers.length;
+  const due = C.reminders(S, t, ahead());
   const stale = !empty && (!S.lastBackup || C.addDays(S.lastBackup, 30) <= t);
   return head('Bwizy Bites', `<a class="btn primary" href="#/sale/receipt">New receipt</a><a class="btn" href="#/sale/invoice">New invoice</a><a class="btn" href="#/sale/quotation">New quotation</a><a class="btn" href="#/expense">New expense</a>`) +
     (empty ? `<div class="note"><p><b>Set up your books.</b> Restore a backup, or import a QuickBooks Profit and Loss CSV.</p>
@@ -146,6 +196,7 @@ function home() {
     (stale ? `<div class="note"><p><b>Back up your books.</b> Keep a copy of your own. ${S.lastBackup ? 'Last backup: ' + day(S.lastBackup) + '.' : 'You have not made a backup yet.'}</p>
       <div class="row"><button data-act="backup">Download backup</button></div></div>` : '') +
     (!empty && !S.transfers.some(x => x.from === 'opening') ? `<div class="note"><p><b>Enter how much money you have now.</b> The QuickBooks report does not say what is in Business Cash, MTN MoMo and Airtel Money.</p><div class="row"><a class="btn" href="#/money">Set opening balances</a></div></div>` : '') +
+    (due.length ? `<h2 style="margin-top:0">Reminders</h2>${reminderList(due.slice(0, 4))}<p class="small"><a href="#/reminders">${due.length > 4 ? `See all ${due.length} reminders` : 'All reminders and celebration dates'}</a></p>` : '') +
     cashTiles(b) +
     `<h2>Profit in ${year}</h2><table class="report"><tbody>
       ${[['Income', p.income.total], ['Cost of sales', -p.cogs.total], ['Expenses', -p.expenses.total]].map(([k, v]) => `<tr><td>${k}</td><td class="n">${ush(v)}</td></tr>`).join('')}
@@ -384,7 +435,7 @@ function peoplePage() {
   const table = (kind, col) => {
     const list = people(kind);
     return list.length ? `<table><thead><tr><th>Name</th><th>Phone</th><th class="opt">Address</th><th class="n">${col}</th></tr></thead><tbody>${list.map(c =>
-      `<tr><td><button class="link" data-act="contact" data-kind="${kind}" data-id="${esc(c.id)}">${esc(c.name)}</button></td><td>${esc(c.phone)}</td><td class="opt">${esc(c.address)}</td><td class="n">${num(owe[c.id] || 0)}</td></tr>`).join('')}</tbody></table>`
+      `<tr><td><button class="link" data-act="contact" data-kind="${kind}" data-id="${esc(c.id)}">${esc(c.name)}</button>${c.birthday ? `<div class="small mute">Birthday ${dayMonth(c.birthday)}</div>` : ''}${c.anniversary ? `<div class="small mute">Anniversary ${dayMonth(c.anniversary)}</div>` : ''}</td><td>${esc(c.phone)}</td><td class="opt">${esc(c.address)}</td><td class="n">${num(owe[c.id] || 0)}</td></tr>`).join('')}</tbody></table>`
       : `<p class="mute">No ${kind}s yet.</p>`;
   };
   return head('People', `<button class="primary" data-act="contact" data-kind="customer">New customer</button><button data-act="contact" data-kind="supplier">New supplier</button>`) +
@@ -443,7 +494,9 @@ function settings() {
     onForm(f, async fd => {
       const n = Number(fd.get('nextNumber'));
       if (!Number.isSafeInteger(n) || n < 1) throw new Error('The next number must be a whole number.');
-      await commit(s => { for (const k of ['name', 'address', 'phone', 'email', 'footer']) s.business[k] = fd.get(k).trim(); if (n !== shownNumber) s.nextNumber = n; });
+      const days = Number(fd.get('remindDays'));
+      if (!Number.isInteger(days) || days < 1 || days > 60) throw new Error('Choose between 1 and 60 days ahead.');
+      await commit(s => { s.business.remindDays = days; for (const k of ['name', 'address', 'phone', 'email', 'footer']) s.business[k] = fd.get(k).trim(); if (n !== shownNumber) s.nextNumber = n; });
       saved('Settings saved');
     });
     $('#restore').onchange = e => readFile(e.target, restore);
@@ -455,7 +508,7 @@ function settings() {
     <h2>Import from QuickBooks</h2><p>Export Profit and Loss, or Profit and Loss by Month, as CSV. By month gives you monthly reports. You will see a check of the totals before anything is saved.</p>
     <div class="row"><label class="btn" for="qb">Choose CSV file</label><input type="file" id="qb" accept=".csv" hidden></div>
     ${S.imports.length ? `<table><tbody><tr><td>QuickBooks figures, ${day(S.imports.map(m => m.from).sort()[0])} to ${day(S.imports.map(m => m.to).sort().at(-1))}${S.imports.length > 1 ? ` (${S.imports.length} periods)` : ''}</td><td class="n"><button class="link" data-act="remove-import">Remove</button></td></tr></tbody></table>` : ''}
-    <h2>Business details and numbering</h2><form id="business" autocomplete="off"><div class="grid">${field('Business name', 'name', b.name)}${field('Phone', 'phone', b.phone)}${field('Email', 'email', b.email)}${field('Next invoice or receipt number', 'nextNumber', S.nextNumber, 'inputmode="numeric"')}</div>
+    <h2>Business details and numbering</h2><form id="business" autocomplete="off"><div class="grid">${field('Business name', 'name', b.name)}${field('Phone', 'phone', b.phone)}${field('Email', 'email', b.email)}${field('Next invoice or receipt number', 'nextNumber', S.nextNumber, 'inputmode="numeric"')}${field('Remind me of celebrations, days ahead', 'remindDays', ahead(), 'inputmode="numeric"')}</div>
     <div class="grid"><label>Address<textarea name="address" rows="3">${esc(b.address)}</textarea></label><label>Footer on invoices and receipts<textarea name="footer" rows="3">${esc(b.footer)}</textarea></label></div>
     <p class="err" role="alert"></p><button class="primary">Save details</button></form>
     <h2>Items you sell</h2><table><tbody>${S.products.map(p => `<tr><td><button class="link" data-act="product" data-id="${esc(p.id)}">${esc(p.name)}</button>${p.archived ? ' (hidden)' : ''}</td><td>${esc(acct(p.accountId)?.name)}</td><td class="n">${p.rate ? num(p.rate) : ''}</td></tr>`).join('')}</tbody></table><p><button data-act="product">Add item</button></p>
@@ -512,7 +565,19 @@ function payDialog(kind, id) {
   const sel = $('[name=part]', dialog);
   sel.onchange = () => { $('#part').hidden = !sel.value; if (sel.value) $('[name=amount]', dialog).focus(); };
 }
+function openChat(number, text) {
+  let phone = (number || '').replace(/\D/g, '');
+  if (/^0\d{9}$/.test(phone)) phone = '256' + phone.slice(1);
+  open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+}
+const reminder = key => C.reminders(S, today(), ahead()).find(x => x.key === key);
 const ACTIONS = {
+  'remind-wa': d => { const r = describe(reminder(d.key)); openChat(r.contact.phone, r.text2); },
+  hide: async d => {
+    const x = reminder(d.key);
+    if (x) await commit(s => C.hideReminder(s, x.key, x.until, today()));
+    saved(describe(x).done ? 'Marked as done' : 'Hidden for three days');
+  },
   print: () => print(),
   reload: () => location.reload(),
   backup: async () => {
@@ -561,11 +626,9 @@ const ACTIONS = {
     }
     // Computers: a web page cannot attach a file to a WhatsApp chat, so save it and open the chat.
     download(file.name, file, 'application/pdf');
-    let phone = (c.phone || '').replace(/\D/g, '');
-    if (/^0\d{9}$/.test(phone)) phone = '256' + phone.slice(1);
     const text = `Hello ${c.name}, here is your ${x.type} ${C.saleNumber(x)} from ${S.business.name}. ${x.type === 'quotation' ? 'Total: ' + ush(C.saleTotal(x)) + (x.due ? '. Valid until ' + day(x.due) : '') + '.' : x.void ? 'It has been cancelled.' : bal ? 'Balance due: ' + ush(bal) + '.' : 'Paid in full. Thank you!'}`;
     modal('Send the PDF on WhatsApp', `<p><b>${esc(file.name)}</b> is saved in your downloads.</p><p>Open the chat, then drag the file into it, or use the attach button.</p>`, 'Open WhatsApp', () => {
-      open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+      openChat(c.phone, text);
     });
   },
   preset: d => { R.from = d.from; R.to = d.to; render(); },
@@ -639,13 +702,13 @@ function gate() {
 }
 
 // ---------- Router ----------
-const ROUTES = { '': home, sales, quotes, sale: (kind, quoteId) => saleForm(kind, null, quoteId), edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings };
-const SECTION = { quotes: 'sales', sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
+const ROUTES = { '': home, sales, quotes, sale: (kind, quoteId) => saleForm(kind, null, quoteId), edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings, reminders: remindersPage };
+const SECTION = { reminders: '', quotes: 'sales', sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
 function render() {
   if (status !== 'ready') return gate();
   $('#nav').hidden = false; document.body.classList.remove('locked');
   const [page = '', a, b] = location.hash.replace(/^#\/?/, '').split('/');
-  const current = '#/' + (SECTION[page] || page);
+  const current = '#/' + (SECTION[page] ?? page);
   $('#nav').innerHTML = `<img src="logo.jpg" alt="Bwizy Bites">` + NAV.map(([h, n]) => `<a href="${h}" ${h === current ? 'aria-current="page"' : ''}>${n}</a>`).join('');
   main.innerHTML = (info.offline ? '<p class="note noprint">You are offline. You can look at the books, but saving needs the internet.</p>' : '') + (Object.hasOwn(ROUTES, page) ? ROUTES[page] : missing)(a, b);
   const d = page === 'doc' && saleDoc(a);
@@ -653,6 +716,13 @@ function render() {
 }
 addEventListener('hashchange', () => { if (dialog.open) dialog.close(); render(); scrollTo(0, 0); });
 render();
+// A page left open overnight should show the new day's reminders.
+let shownDay = today();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || shownDay === today()) return;
+  shownDay = today();
+  if (!$('form', main) && !dialog.open) render();
+});
 DB.start((next, data = {}) => {
   const wasOffline = info.offline, before = status;
   status = next; info = data;

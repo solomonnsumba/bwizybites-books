@@ -189,3 +189,33 @@ test('a by-month QuickBooks report gives monthly and yearly figures', () => {
   assert.throws(() => c.importQuickBooks(s, c.parseQuickBooksPL(file.replace('"80,000.33"', '"80,000.34"'))), /add up/);
   balanced(s);
 });
+
+test('reminders appear in time, clear themselves and can be hidden', () => {
+  const s = setup(), T = '2026-12-29', keys = (d = T, n) => c.reminders(s, d, n).map(x => x.key);
+  s.contacts[0].birthday = '01-05'; s.contacts[0].anniversary = '02-29';
+  assert.deepEqual(keys(), ['birthday-cu']);
+  assert.equal(c.reminders(s, T)[0].days, 7);
+  assert.deepEqual(keys(T, 5), []);
+  assert.equal(c.nextDate('02-29', T), '2027-02-28');
+  assert.equal(c.nextDate('02-29', '2027-03-01'), '2028-02-29');
+  assert.equal(c.nextDate('12-29', T), T);
+  c.hideReminder(s, 'birthday-cu', '2027-01-05', T);
+  assert.deepEqual(keys(), []);
+  assert.deepEqual(keys('2027-12-25'), ['birthday-cu']);
+  const d = c.saveSale(s, invoice({ date: T, due: '2027-01-10', shipDate: '2026-12-31' }));
+  assert.deepEqual(keys(), ['delivery-' + d.id]);
+  assert.deepEqual(keys('2027-01-08'), ['invoice-' + d.id]);
+  c.hideReminder(s, 'invoice-' + d.id, '2027-01-10', '2027-01-08');
+  assert.deepEqual(keys('2027-01-10'), []);
+  assert.equal(c.reminders(s, '2027-01-11')[0].days, -1);
+  c.addPayment(s, 'sales', d.id, { amount: 100000, date: '2027-01-11', accountId: 'cash' });
+  assert.deepEqual(keys('2027-01-11'), []);
+  const q = c.saveQuote(s, invoice({ due: '2027-01-24' }));
+  assert.deepEqual(keys('2027-01-22'), ['quote-' + q.id]);
+  assert.deepEqual(keys('2027-01-25'), []);
+  c.saveExpense(s, { date: '2027-04-01', supplierId: 'su', payments: [], lines: [{ accountId: 'ingredients', amount: 500 }] });
+  assert.deepEqual(keys('2027-04-14'), []);
+  assert.equal(c.reminders(s, '2027-04-15')[0].kind, 'bill');
+  assert.equal(c.canon(c.fromRecords(c.toRecords(s))), c.canon(s));
+  assert.ok(!c.isMonthDay('02-30') && !c.isMonthDay('') && c.isMonthDay('02-29'));
+});

@@ -41,7 +41,7 @@ export function newState() {
       { id: 'fondant', name: 'Fondant Cake', accountId: 'cake-sales', rate: 0 },
       { id: 'cookies', name: 'Cookies', accountId: 'cookie-sales', rate: 0 },
     ],
-    contacts: [], quotes: [], sales: [], expenses: [], transfers: [], imports: [],
+    contacts: [], hidden: [], quotes: [], sales: [], expenses: [], transfers: [], imports: [],
     lastBackup: null,
   };
 }
@@ -485,8 +485,8 @@ export function importQuickBooks(s, parsed) {
 export const coveredByImport = (s, date) => s.imports.some(m => m.from <= date && date <= m.to);
 
 export function checkBackup(data) {
-  if (data && typeof data === 'object') data.quotes ??= []; // backups made before quotations existed
-  const lists = ['quotes', 'accounts', 'products', 'contacts', 'sales', 'expenses', 'transfers', 'imports'];
+  if (data && typeof data === 'object') for (const k of ['quotes', 'hidden']) data[k] ??= []; // lists that older backups do not have
+  const lists = ['quotes', 'hidden', 'accounts', 'products', 'contacts', 'sales', 'expenses', 'transfers', 'imports'];
   need(data?.version === 1 && data.business && whole(data.nextNumber) && lists.every(k => Array.isArray(data[k])),
     'This is not a Bwizy Bites backup file.');
   const ids = new Set(data.accounts.map(a => a.id));
@@ -500,7 +500,7 @@ export function checkBackup(data) {
 }
 
 // ---------- Database records ----------
-const LISTS = ['accounts', 'products', 'contacts', 'quotes', 'sales', 'expenses', 'transfers', 'imports'];
+const LISTS = ['accounts', 'products', 'contacts', 'hidden', 'quotes', 'sales', 'expenses', 'transfers', 'imports'];
 // Same text for the same data, whatever order the fields come in.
 export const canon = v => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
   ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x));
@@ -524,4 +524,43 @@ export function changes(before, after) {
 }
 export function mustMatch(latest, opened) {
   need(!opened || canon(latest) === canon(opened), 'Someone else changed this while you had it open. Go back and open it again.');
+}
+
+// ---------- Reminders ----------
+// Birthdays and anniversaries are kept as MM-DD, because the year is usually not known.
+export const isMonthDay = v => /^\d{2}-\d{2}$/.test(v || '') && isDate('2024-' + v);
+export function nextDate(monthDay, today) {
+  const on = y => (isDate(`${y}-${monthDay}`) ? `${y}-${monthDay}` : `${y}-02-28`); // 29 Feb in other years
+  const y = +today.slice(0, 4);
+  return on(y) >= today ? on(y) : on(y + 1);
+}
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+export const celebrations = (s, today) => s.contacts.flatMap(c => ['birthday', 'anniversary'].filter(k => isMonthDay(c[k]))
+  .map(kind => ({ kind, contactId: c.id, date: nextDate(c[kind], today) }))).sort((a, b) => a.date.localeCompare(b.date));
+
+// Worked out from the books each time, so a paid invoice or a changed date clears itself.
+export function reminders(s, today, ahead = 14) {
+  const near = (date, days) => date && date <= addDays(today, days);
+  const list = celebrations(s, today).filter(x => near(x.date, ahead)).map(x => ({ ...x, key: `${x.kind}-${x.contactId}`, until: x.date }));
+  const later = addDays(today, 2); // money reminders come back after three days
+  for (const d of s.sales) {
+    if (d.void || d.historical) continue;
+    const base = { docId: d.id, contactId: d.customerId };
+    // Same-day sales are handed over on the spot, so only later deliveries are worth a reminder.
+    if (d.shipDate > d.date && d.shipDate >= today && near(d.shipDate, 2)) list.push({ ...base, kind: 'delivery', key: `delivery-${d.id}`, date: d.shipDate, until: d.shipDate });
+    if (saleBalance(d) > 0 && near(d.due || d.date, 3)) list.push({ ...base, kind: 'invoice', key: `invoice-${d.id}`, date: d.due || d.date, until: later });
+  }
+  for (const q of s.quotes) {
+    if (quoteStatus(s, q, today) === 'Waiting' && near(q.due, 3)) list.push({ kind: 'quote', key: `quote-${q.id}`, docId: q.id, contactId: q.customerId, date: q.due, until: later });
+  }
+  for (const e of s.expenses) {
+    if (!e.historical && expenseBalance(e) > 0 && near(e.date, -14)) list.push({ kind: 'bill', key: `bill-${e.id}`, docId: e.id, contactId: e.supplierId, date: e.date, until: later });
+  }
+  const off = new Map(s.hidden.map(h => [h.id, h.until]));
+  return list.filter(x => !(off.get(x.key) >= today)).map(x => ({ ...x, days: daysBetween(today, x.date) })).sort((a, b) => a.date.localeCompare(b.date));
+}
+// Shared by everyone, so two people do not message the same customer.
+export function hideReminder(s, key, until, today) {
+  s.hidden = s.hidden.filter(h => h.id !== key && h.until >= today);
+  s.hidden.push({ id: key, until });
 }
