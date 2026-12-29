@@ -99,7 +99,8 @@ function upsert(list, item) {
 function checkPayments(s, doc, total) {
   for (const p of doc.payments) {
     need(whole(p.amount) && p.amount > 0, 'Payments must be more than zero.');
-    needCash(s, p.accountId);
+    // QuickBooks lists do not say which account the money went into.
+    if (!doc.historical || p.counted === false) needCash(s, p.accountId);
     need(isDate(p.date) || doc.historical, 'Enter a payment date.');
   }
   need(paid(doc) <= total, 'Payments come to more than the total.');
@@ -114,7 +115,7 @@ function checkItems(s, d) {
     need(l.service, 'Every line needs an item.');
     need(l.qty > 0 && Number.isFinite(l.qty), 'Quantities must be more than zero.');
     need(whole(l.rate) && l.rate >= 0, 'Prices must be whole shillings.');
-    need(account(s, l.accountId)?.type === 'income', 'Each item needs an income account.');
+    need(account(s, l.accountId)?.type === 'income' || (d.historical && !l.accountId), 'Each item needs an income account.');
   }
   d.discount ||= 0; d.shipping ||= 0;
   need(whole(d.discount) && d.discount >= 0 && whole(d.shipping) && d.shipping >= 0, 'Discount and delivery must be whole shillings.');
@@ -151,11 +152,11 @@ export function saveSale(s, input) {
   const total = saleTotal(d);
   if (d.quoteId) need(!s.sales.some(x => x.quoteId === d.quoteId && !x.void && x.id !== d.id), 'This quotation already has an invoice.');
   if (d.type === 'receipt') {
-    needCash(s, d.payments[0]?.accountId);
+    if (!d.historical) needCash(s, d.payments[0]?.accountId);
     d.payments = [{ id: d.payments[0].id || uid(), date: d.date, accountId: d.payments[0].accountId, amount: total, note: 'Payment' }];
   }
   checkPayments(s, d, total);
-  if (d.historical) need(paid(d) === total, 'Only fully paid sales can be marked as already in QuickBooks.');
+  if (d.historical) need(paid(d) === total || d.items.every(l => l.accountId), 'Choose an item for every line, because part of this sale is still unpaid.');
   if (!d.id) d.id = uid();
   const old = s.sales.find(x => x.id === d.id);
   if (old) d.number = old.number;
@@ -177,7 +178,7 @@ export function saveExpense(s, input) {
   need(!e.supplierId || s.contacts.some(c => c.id === e.supplierId), 'Choose a supplier.');
   need(e.lines.length, 'Add at least one line.');
   for (const l of e.lines) {
-    need(['cogs', 'expense'].includes(account(s, l.accountId)?.type), 'Choose a category for every line.');
+    need(['cogs', 'expense'].includes(account(s, l.accountId)?.type) || (e.historical && !l.accountId && l.description), 'Choose a category for every line.');
     need(whole(l.amount) && l.amount > 0, 'Amounts must be whole shillings, more than zero.');
   }
   e.payments ||= [];
@@ -192,10 +193,10 @@ export function saveExpense(s, input) {
 
 export function addPayment(s, kind, id, payment) {
   const doc = s[kind].find(x => x.id === id);
-  need(doc && !doc.void && !doc.historical, 'This document cannot take payments.');
+  need(doc && !doc.void && (!doc.historical || kind === 'sales'), 'This document cannot take payments.');
   const next = structuredClone(doc);
   need(isDate(payment.date), 'Enter a payment date.');
-  next.payments.push({ id: uid(), note: 'Payment', ...payment });
+  next.payments.push({ id: uid(), note: 'Payment', ...payment, ...(doc.historical && { counted: false }) });
   checkPayments(s, next, kind === 'sales' ? saleTotal(next) : expenseTotal(next));
   upsert(s[kind], next);
 }
@@ -224,7 +225,7 @@ function cashEntries(doc, parts, total, direction, base) {
     const now = parts.map(x => Math.round((x.amount * cum) / total));
     now[now.length - 1] = -direction * cum - sum(now.slice(0, -1));
     out.push({
-      ...base, date: p.date,
+      ...base, date: p.date, payment: p,
       lines: [{ accountId: p.accountId, amount: direction * p.amount },
         ...parts.map((x, i) => ({ accountId: x.accountId, amount: now[i] - prev[i] }))],
     });
@@ -245,12 +246,22 @@ export function journal(s, basis = 'accrual') {
     }
   };
   for (const d of s.sales) {
-    if (d.void || d.historical) continue;
+    if (d.void) continue;
     const parts = d.items.map(l => ({ accountId: l.accountId, amount: -lineAmount(l) }));
     if (d.shipping) parts.push({ accountId: 'shipping', amount: -d.shipping });
     if (d.discount) parts.push({ accountId: 'discounts', amount: d.discount });
-    post(d, parts, saleTotal(d), 1, 'ar', {
-      kind: 'sales', id: d.id, memo: `${d.type === 'invoice' ? 'Invoice' : 'Receipt'} ${d.number} · ${who(d.customerId)}` });
+    const base = { kind: 'sales', id: d.id, memo: `${d.type === 'invoice' ? 'Invoice' : 'Receipt'} ${d.number} · ${who(d.customerId)}` };
+    if (!d.historical) { post(d, parts, saleTotal(d), 1, 'ar', base); continue; }
+    // The QuickBooks totals already hold what was paid. Only the balance is still to come:
+    // it is owed from the start, and becomes income when it is paid.
+    const owedThen = saleTotal(d) - sum(d.payments.filter(p => p.counted !== false), p => p.amount);
+    if (!owedThen) continue;
+    const accrual = basis === 'accrual';
+    if (accrual) out.push({ ...base, date: d.date, lines: [{ accountId: 'ar', amount: owedThen }, { accountId: 'opening', amount: -owedThen }] });
+    for (const e of cashEntries(d, parts, saleTotal(d), 1, base)) {
+      if (e.payment.counted !== false) continue;
+      out.push(accrual ? { ...e, lines: [...e.lines, { accountId: 'ar', amount: -e.payment.amount }, { accountId: 'opening', amount: e.payment.amount }] } : e);
+    }
   }
   for (const e of s.expenses) {
     if (e.void || e.historical) continue;
@@ -544,10 +555,10 @@ export function reminders(s, today, ahead = 14) {
   const list = celebrations(s, today).filter(x => near(x.date, ahead)).map(x => ({ ...x, key: `${x.kind}-${x.contactId}`, until: x.date }));
   const later = addDays(today, 2); // money reminders come back after three days
   for (const d of s.sales) {
-    if (d.void || d.historical) continue;
+    if (d.void) continue;
     const base = { docId: d.id, contactId: d.customerId };
     // Same-day sales are handed over on the spot, so only later deliveries are worth a reminder.
-    if (d.shipDate > d.date && d.shipDate >= today && near(d.shipDate, 2)) list.push({ ...base, kind: 'delivery', key: `delivery-${d.id}`, date: d.shipDate, until: d.shipDate });
+    if (!d.historical && d.shipDate > d.date && d.shipDate >= today && near(d.shipDate, 2)) list.push({ ...base, kind: 'delivery', key: `delivery-${d.id}`, date: d.shipDate, until: d.shipDate });
     if (saleBalance(d) > 0 && near(d.due || d.date, 3)) list.push({ ...base, kind: 'invoice', key: `invoice-${d.id}`, date: d.due || d.date, until: later });
   }
   for (const q of s.quotes) {
@@ -563,4 +574,20 @@ export function reminders(s, today, ahead = 14) {
 export function hideReminder(s, key, until, today) {
   s.hidden = s.hidden.filter(h => h.id !== key && h.until >= today);
   s.hidden.push({ id: key, until });
+}
+
+// Money received from each customer, or spent with each supplier, in a period.
+export function byContact(s, kind, from, to) {
+  const rows = new Map();
+  for (const d of s[kind]) {
+    if (d.void) continue;
+    const id = (kind === 'sales' ? d.customerId : d.supplierId) || '';
+    const amount = sum(d.payments.filter(p => p.date >= from && p.date <= to), p => p.amount);
+    const made = d.date >= from && d.date <= to ? 1 : 0;
+    if (!amount && !made) continue;
+    const x = rows.get(id) || { id, name: s.contacts.find(c => c.id === id)?.name || 'No name', count: 0, amount: 0 };
+    x.count += made; x.amount += amount;
+    rows.set(id, x);
+  }
+  return [...rows.values()].sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));
 }

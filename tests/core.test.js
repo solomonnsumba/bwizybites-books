@@ -219,3 +219,23 @@ test('reminders appear in time, clear themselves and can be hidden', () => {
   assert.equal(c.canon(c.fromRecords(c.toRecords(s))), c.canon(s));
   assert.ok(!c.isMonthDay('02-30') && !c.isMonthDay('') && c.isMonthDay('02-29'));
 });
+
+test('imported past sales never count twice, but an old unpaid balance does when paid', () => {
+  const s = setup();
+  c.importQuickBooks(s, c.parseQuickBooksPL(CSV));
+  c.saveSale(s, invoice({ number: 900, type: 'receipt', date: '2026-05-01', historical: true, items: [item(70000, '')], payments: [{ accountId: '' }] }));
+  const d = c.saveSale(s, invoice({ number: 901, date: '2026-09-02', historical: true, payments: [{ id: 'x', date: '2026-09-19', accountId: '', amount: 15000, note: 'Payment' }] }));
+  c.saveExpense(s, { date: '2026-05-02', supplierId: 'su', historical: true, lines: [{ accountId: '', description: 'Several categories', amount: 900 }], payments: [{ id: 'y', date: '2026-05-02', accountId: '', amount: 900 }] });
+  const net = (y, b) => c.profitAndLoss(s, y + '-01-01', y + '-12-31', b).net;
+  assert.deepEqual([net(2026, 'cash'), net(2026, 'accrual'), s.nextNumber], [550000, 550000, 1001]);
+  assert.equal(c.balances(s).ar, 85000);
+  assert.ok(c.reminders(s, '2026-12-29').some(x => x.kind === 'invoice' && x.docId === d.id));
+  c.addPayment(s, 'sales', d.id, { amount: 85000, date: '2027-01-08', accountId: 'momo' });
+  assert.deepEqual([net(2027, 'cash'), net(2027, 'accrual'), net(2026, 'cash')], [85000, 85000, 550000]);
+  assert.deepEqual([c.balances(s).ar, c.balances(s).momo], [0, 85000]);
+  assert.deepEqual(c.byContact(s, 'sales', '2026-01-01', '2026-12-31').map(x => [x.count, x.amount]), [[2, 85000]]);
+  assert.throws(() => c.saveSale(s, invoice({ items: [item(5, '')] })), /income account/);
+  assert.throws(() => c.saveSale(s, invoice({ historical: true, items: [item(5, '')] })), /still unpaid/);
+  assert.ok(c.checkBackup(JSON.parse(JSON.stringify(s))));
+  balanced(s);
+});

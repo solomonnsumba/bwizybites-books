@@ -45,6 +45,8 @@ const acctOpts = (sel, ...types) => {
   if (cur && !list.includes(cur)) list.push(cur);
   return opts(list, sel);
 };
+// Records brought in from QuickBooks do not say which account was used.
+const UNKNOWN = '?', unknownOpt = d => d?.historical && d.payments[0] && !d.payments[0].accountId ? opt(UNKNOWN, 'Not known', UNKNOWN) : '';
 const people = kind => S.contacts.filter(c => c.kind === kind).sort((a, b) => a.name.localeCompare(b.name));
 const field = (label, name, value = '', attrs = '') => `<label>${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const money = (label, name, value = '', attrs = '') => field(label, name, value || '', `inputmode="numeric" autocomplete="off" ${attrs}`);
@@ -218,12 +220,13 @@ function sales() {
   return salesHead('sales', `<a class="btn primary" href="#/sale/receipt">New receipt</a><a class="btn" href="#/sale/invoice">New invoice</a>`) +
     (list.length ? search + salesTable(list) : emptyBox('Use a receipt when the customer pays in full now. Use an invoice for a deposit or later payment.', '#/sale/receipt', 'New receipt'));
 }
+const quoteTable = list => `<div class="scroll"><table><thead><tr><th>No.</th><th>Customer</th><th class="opt">Date</th><th class="opt">Valid until</th><th>Status</th><th class="n">Total</th></tr></thead><tbody>
+    ${list.map(q => { const st = C.quoteStatus(S, q, today()); return `<tr><td><a href="#/doc/${esc(q.id)}">${esc(C.saleNumber(q))}</a></td><td>${esc(contact(q.customerId)?.name)}</td><td class="opt">${day(q.date)}</td><td class="opt">${day(q.due)}</td>
+      <td><span class="tag ${st}">${st}</span></td><td class="n">${num(C.saleTotal(q))}</td></tr>`; }).join('')}</tbody></table></div>`;
 function quotes() {
   const list = [...S.quotes].sort((a, b) => b.number - a.number);
   return salesHead('quotes', `<a class="btn primary" href="#/sale/quotation">New quotation</a>`) +
-    (list.length ? search + `<div class="scroll"><table><thead><tr><th>No.</th><th>Customer</th><th class="opt">Date</th><th class="opt">Valid until</th><th>Status</th><th class="n">Total</th></tr></thead><tbody>
-    ${list.map(q => { const st = C.quoteStatus(S, q, today()); return `<tr><td><a href="#/doc/${esc(q.id)}">${esc(C.saleNumber(q))}</a></td><td>${esc(contact(q.customerId)?.name)}</td><td class="opt">${day(q.date)}</td><td class="opt">${day(q.due)}</td>
-      <td><span class="tag ${st}">${st}</span></td><td class="n">${num(C.saleTotal(q))}</td></tr>`; }).join('')}</tbody></table></div>`
+    (list.length ? search + quoteTable(list)
     : emptyBox('Send a price before the customer decides. A quotation is not counted as income or as money owed. When they accept, turn it into an invoice.', '#/sale/quotation', 'New quotation'));
 }
 
@@ -247,7 +250,7 @@ function saleForm(kind, id, quoteId) {
   return head(`${d ? 'Edit' : 'New'} ${type} ${d ? C.saleNumber(d) : ''}`) + (q ? `<p class="note">From quotation ${esc(C.saleNumber(q))}. Check the details, then add a deposit if one was paid.</p>` : '') + `<form autocomplete="off">
     <div class="grid">${pick('Customer', 'customerId', `<option value="">Choose</option>${opts(people('customer'), from?.customerId)}<option value="+">+ New customer</option>`)}
     ${field('Date', 'date', date, 'type="date" required')}${field('Delivery date', 'shipDate', from ? from.shipDate : quote ? '' : date, 'type="date"')}
-    ${quote ? field('Valid until', 'due', d ? d.due : C.addDays(date, 14), 'type="date"') : inv ? field('Payment due', 'due', d ? d.due : C.addDays(date, 30), 'type="date"') : pick('Paid into', 'accountId', acctOpts(d?.payments[0].accountId, 'cash'))}</div>
+    ${quote ? field('Valid until', 'due', d ? d.due : C.addDays(date, 14), 'type="date"') : inv ? field('Payment due', 'due', d ? d.due : C.addDays(date, 30), 'type="date"') : pick('Paid into', 'accountId', unknownOpt(d) + acctOpts(d?.payments[0].accountId, 'cash'))}</div>
     <div class="lines">${(from?.items || [{}]).map(saleLine).join('')}</div><button type="button" data-add>Add item</button>
     <div class="sums">${money('Discount', 'discount', from?.discount)}${money('Delivery charge', 'shipping', from?.shipping)}
       <div class="total"><span>Total</span><span id="total"></span></div>
@@ -302,7 +305,7 @@ function wireSale(type, d, q) {
       toast(`Saved quotation ${C.saleNumber(out)}`); return go('#/doc/' + out.id);
     }
     if (q) doc.quoteId = q.id;
-    if (type === 'receipt') doc.payments = [{ accountId: fd.get('accountId') }];
+    if (type === 'receipt') doc.payments = [{ accountId: fd.get('accountId').replace(UNKNOWN, '') }];
     else if (!d) {
       const now = fd.get('payNow'), dep = now === 'deposit' ? readMoney(fd.get('deposit'), 'Deposit') : now === 'full' ? C.saleTotal(doc) : 0;
       if (now === 'deposit' && !dep) throw new Error('Enter the deposit amount.');
@@ -317,7 +320,7 @@ const missing = () => head('Not found') + '<p>This record does not exist, or it 
 // Phones only allow sharing straight after a tap, so the PDF is made while the page is open.
 let ready = {};
 function preparePdf(d) {
-  const customer = contact(d.customerId) || {}, methods = [...new Set(d.payments.map(p => acct(p.accountId)?.name))].join(', ');
+  const customer = contact(d.customerId) || {}, methods = [...new Set(d.payments.map(p => acct(p.accountId)?.name).filter(Boolean))].join(', ');
   const key = C.canon([d, customer, methods, S.business]);
   if (ready.key !== key) {
     const mine = ready = { key, file: null };
@@ -332,7 +335,7 @@ function docPage(id) {
   preparePdf(d);
   const c = contact(d.customerId) || {}, b = S.business, inv = d.type === 'invoice', quote = d.type === 'quotation', bal = C.saleBalance(d);
   const who = `<b>${esc(c.name)}</b><div class="pre">${esc(c.address)}</div>`;
-  const methods = [...new Set(d.payments.map(p => acct(p.accountId)?.name))].join(', ');
+  const methods = [...new Set(d.payments.map(p => acct(p.accountId)?.name).filter(Boolean))].join(', ');
   const r = (k, v) => `<tr><td class="k">${k}</td><td class="n">${num(v)}</td></tr>`;
   const st = quote && C.quoteStatus(S, d, today()), made = quote && C.quoteInvoice(S, d), source = d.quoteId && S.quotes.find(x => x.id === d.quoteId);
   const title = quote ? 'Quotation' : inv ? 'Invoice' : 'Receipt';
@@ -341,7 +344,7 @@ function docPage(id) {
       ${!quote && !d.void && bal > 0 ? `<button class="primary" data-act="pay-sale" data-id="${esc(d.id)}">Record payment</button>` : ''}
       <button data-act="print">Print or save PDF</button><button data-act="whatsapp" data-id="${esc(d.id)}">WhatsApp PDF</button>
       ${quote ? (made ? '' : `<a class="btn" href="#/edit/${esc(d.id)}">Edit</a><button data-act="decline" data-id="${esc(d.id)}">${d.declined ? 'Reopen' : 'Mark declined'}</button>`) : d.void ? '' : `<a class="btn" href="#/edit/${esc(d.id)}">Edit</a><button class="danger" data-act="void-sale" data-id="${esc(d.id)}">Void</button>`}</div></div>
-    ${d.historical ? '<p class="note noprint">Record only. This sale is already counted in the QuickBooks totals.</p>' : ''}
+    ${d.historical ? `<p class="note noprint">Record only. ${bal > 0 ? 'What was paid before is already counted in the QuickBooks totals. The balance will count as income when it is paid.' : 'This sale is already counted in the QuickBooks totals.'}</p>` : ''}
     ${quote ? `<p class="note noprint"><b>${st}.</b> ${made ? `See <a href="#/doc/${esc(made.id)}">invoice ${esc(made.number)}</a>.` : 'This is an offer. It is not counted as income or as money owed.'}</p>` : ''}
     ${source ? `<p class="noprint">From <a href="#/doc/${esc(source.id)}">quotation ${esc(C.saleNumber(source))}</a></p>` : ''}
     <article class="doc"><div class="top"><div><b style="font-size:19px">${esc(b.name)}</b><div class="pre small">${esc([b.address, b.phone, b.email].filter(Boolean).join('\n'))}</div></div><img src="logo-round.png" alt="Bwizy Bites logo"></div>
@@ -355,17 +358,18 @@ function docPage(id) {
       <tr class="due"><td>${quote ? 'Total' : 'Balance due'}</td><td class="n">${ush(bal)}</td></tr></tbody></table>
     ${d.void ? '<div class="stamp v">VOID</div>' : !quote && bal === 0 ? '<div class="stamp">PAID</div>' : ''}
     ${d.notes ? `<p class="pre">${esc(d.notes)}</p>` : ''}${b.footer ? `<p class="small mute pre">${esc(b.footer)}</p>` : ''}</article>
-    ${inv && d.payments.length && !d.historical ? `<div class="noprint"><h2>Payments</h2>${paymentsTable('sales', d)}</div>` : ''}`;
+    ${inv && d.payments.length ? `<div class="noprint"><h2>Payments</h2>${paymentsTable('sales', d)}</div>` : ''}`;
 }
 const paymentsTable = (kind, d) => `<table><tbody>${(kind === 'sales' ? C.paymentList(d) : d.payments).map(p => `<tr><td>${day(p.date)}</td><td>${esc(p.label || p.note)}</td><td>${esc(acct(p.accountId)?.name)}</td><td class="n">${num(p.amount)}</td>
-  <td class="n">${d.void ? '' : `<button class="link" data-act="unpay" data-kind="${kind}" data-id="${esc(d.id)}" data-pay="${esc(p.id)}">Remove</button>`}</td></tr>`).join('')}</tbody></table>`;
+  <td class="n">${d.void || (d.historical && p.counted !== false) ? '' : `<button class="link" data-act="unpay" data-kind="${kind}" data-id="${esc(d.id)}" data-pay="${esc(p.id)}">Remove</button>`}</td></tr>`).join('')}</tbody></table>`;
 
+const expenseTable = list => `<div class="scroll"><table><thead><tr><th>Date</th><th>Category</th><th class="opt">Supplier</th><th class="opt">Paid from</th><th class="n">Amount</th></tr></thead><tbody>
+    ${list.map(e => `<tr class="${e.void ? 'void' : ''}"><td><a href="#/expense/${esc(e.id)}">${day(e.date)}</a></td>
+      <td>${esc([...new Set(e.lines.map(l => acct(l.accountId)?.name || l.description))].join(', '))}${e.historical ? '<div class="small mute">Record only</div>' : ''}</td><td class="opt">${esc(contact(e.supplierId)?.name)}</td>
+      <td class="opt">${C.expenseBalance(e) > 0 ? `<span class="tag Unpaid">Owed ${num(C.expenseBalance(e))}</span>` : esc([...new Set(e.payments.map(p => acct(p.accountId)?.name))].join(', '))}</td><td class="n">${num(C.expenseTotal(e))}</td></tr>`).join('')}</tbody></table></div>`;
 function expenses() {
   const list = [...S.expenses].sort((a, b) => b.date.localeCompare(a.date));
-  return head('Expenses', `<a class="btn primary" href="#/expense">New expense</a>`) + (list.length ? search + `<div class="scroll"><table><thead><tr><th>Date</th><th>Category</th><th class="opt">Supplier</th><th class="opt">Paid from</th><th class="n">Amount</th></tr></thead><tbody>
-    ${list.map(e => `<tr class="${e.void ? 'void' : ''}"><td><a href="#/expense/${esc(e.id)}">${day(e.date)}</a></td>
-      <td>${esc([...new Set(e.lines.map(l => acct(l.accountId).name))].join(', '))}${e.historical ? '<div class="small mute">Record only</div>' : ''}</td><td class="opt">${esc(contact(e.supplierId)?.name)}</td>
-      <td class="opt">${C.expenseBalance(e) > 0 ? `<span class="tag Unpaid">Owed ${num(C.expenseBalance(e))}</span>` : esc([...new Set(e.payments.map(p => acct(p.accountId)?.name))].join(', '))}</td><td class="n">${num(C.expenseTotal(e))}</td></tr>`).join('')}</tbody></table></div>`
+  return head('Expenses', `<a class="btn primary" href="#/expense">New expense</a>`) + (list.length ? search + expenseTable(list)
     : emptyBox('Record what you spend. Ingredients and packaging count as cost of sales. Electricity and similar costs count as expenses.', '#/expense', 'New expense'));
 }
 const expenseLine = (l = {}) => `<div class="line e">${pick('Category', 'accountId', `<option value="">Choose</option><optgroup label="Cost of sales">${acctOptsIf(l.accountId, 'cogs')}</optgroup><optgroup label="Expenses">${acctOptsIf(l.accountId, 'expense')}</optgroup>`)}
@@ -381,7 +385,7 @@ function expenseForm(id) {
     (e?.void ? '<p class="note">This expense is void and is not counted.</p>' : '') +
     `<form autocomplete="off"><fieldset ${e?.void ? 'disabled' : ''} style="border:0;padding:0;margin:0"><div class="grid">${field('Date', 'date', e?.date || today(), 'type="date" required')}
     ${pick('Supplier', 'supplierId', `<option value="">None</option>${opts(people('supplier'), e?.supplierId)}<option value="+">+ New supplier</option>`)}
-    ${single ? pick('Paid from', 'payFrom', acctOpts(e?.payments[0].accountId, 'cash') + '<option value="">Not paid yet</option>') : ''}
+    ${single ? pick('Paid from', 'payFrom', unknownOpt(e) + acctOpts(e?.payments[0].accountId, 'cash') + '<option value="">Not paid yet</option>') : ''}
     ${field("Supplier's receipt no.", 'ref', e?.ref)}</div>
     <div class="lines">${(e?.lines || [{}]).map(expenseLine).join('')}</div><button type="button" data-add>Add line</button>
     <div class="sums"><div class="total"><span>Total</span><span id="total"></span></div></div>
@@ -398,7 +402,7 @@ function wireExpense(e, single) {
   onForm(form, async fd => {
     const lines = $$('.line', form).map(r => ({ accountId: val(r, 'accountId'), description: val(r, 'description'), amount: readMoney(val(r, 'amount')) }));
     const doc = { ...e, date: fd.get('date'), supplierId: fd.get('supplierId'), ref: fd.get('ref').trim(), lines, historical: !!fd.get('historical'), payments: e?.payments || [] };
-    if (single) doc.payments = fd.get('payFrom') ? [{ id: C.uid(), date: doc.date, accountId: fd.get('payFrom'), amount: C.sum(lines, l => l.amount), note: 'Payment' }] : [];
+    if (single) doc.payments = fd.get('payFrom') ? [{ id: C.uid(), date: doc.date, accountId: fd.get('payFrom').replace(UNKNOWN, ''), amount: C.sum(lines, l => l.amount), note: 'Payment' }] : [];
     await commit(s => { C.mustMatch(s.expenses.find(x => x.id === e?.id), e); return C.saveExpense(s, doc); });
     toast('Expense saved'); go('#/expenses');
   });
@@ -435,11 +439,25 @@ function peoplePage() {
   const table = (kind, col) => {
     const list = people(kind);
     return list.length ? `<table><thead><tr><th>Name</th><th>Phone</th><th class="opt">Address</th><th class="n">${col}</th></tr></thead><tbody>${list.map(c =>
-      `<tr><td><button class="link" data-act="contact" data-kind="${kind}" data-id="${esc(c.id)}">${esc(c.name)}</button>${c.birthday ? `<div class="small mute">Birthday ${dayMonth(c.birthday)}</div>` : ''}${c.anniversary ? `<div class="small mute">Anniversary ${dayMonth(c.anniversary)}</div>` : ''}</td><td>${esc(c.phone)}</td><td class="opt">${esc(c.address)}</td><td class="n">${num(owe[c.id] || 0)}</td></tr>`).join('')}</tbody></table>`
+      `<tr><td><a href="#/person/${esc(c.id)}">${esc(c.name)}</a>${c.birthday ? `<div class="small mute">Birthday ${dayMonth(c.birthday)}</div>` : ''}${c.anniversary ? `<div class="small mute">Anniversary ${dayMonth(c.anniversary)}</div>` : ''}</td><td>${esc(c.phone)}</td><td class="opt">${esc(c.address)}</td><td class="n">${num(owe[c.id] || 0)}</td></tr>`).join('')}</tbody></table>`
       : `<p class="mute">No ${kind}s yet.</p>`;
   };
   return head('People', `<button class="primary" data-act="contact" data-kind="customer">New customer</button><button data-act="contact" data-kind="supplier">New supplier</button>`) +
     `${S.contacts.length ? search : ''}<h2>Customers</h2>${table('customer', 'Owes you')}<h2>Suppliers</h2>${table('supplier', 'You owe')}`;
+}
+
+function personPage(id) {
+  const c = contact(id);
+  if (!c) return missing();
+  const sold = S.sales.filter(d => d.customerId === id).sort((a, b) => b.date.localeCompare(a.date) || b.number - a.number), live = sold.filter(d => !d.void);
+  const bought = S.expenses.filter(e => e.supplierId === id).sort((a, b) => b.date.localeCompare(a.date)), quoted = S.quotes.filter(q => q.customerId === id);
+  const tile = (k, v) => `<div>${k}<b>${v}</b></div>`;
+  return head(c.name, `<button data-act="contact" data-kind="${esc(c.kind)}" data-id="${esc(c.id)}">Edit details</button>`) +
+    `<p>${[c.phone, c.email, c.address?.replace(/\n/g, ', '), c.birthday && `Birthday ${dayMonth(c.birthday)}`, c.anniversary && `Anniversary ${dayMonth(c.anniversary)}`].filter(Boolean).map(esc).join('<br>') || '<span class="mute">No contact details yet.</span>'}</p>` +
+    (sold.length || c.kind === 'customer' ? `<div class="cash">${tile('Paid you', ush(C.sum(live, C.paid)))}${tile('Owes you', ush(C.sum(live, C.saleBalance)))}${tile('Sales', live.length)}${live.length ? tile('Last sale', day(live[0].date)) : ''}</div>
+      <h2>Sales</h2>${sold.length ? salesTable(sold) : '<p class="mute">No sales yet.</p>'}` : '') +
+    (quoted.length ? `<h2>Quotations</h2>${quoteTable(quoted)}` : '') +
+    (bought.length || c.kind === 'supplier' ? `<h2>Bought from them</h2>${bought.length ? `<p>${ush(C.sum(bought.filter(e => !e.void), C.paid))} in ${bought.filter(e => !e.void).length} purchases</p>${expenseTable(bought)}` : '<p class="mute">Nothing recorded yet.</p>'}` : '');
 }
 
 // ---------- Reports ----------
@@ -466,23 +484,28 @@ function reportRows() {
       rows: [...sec('Income', join('income'), 'Total income'), ...sec('Cost of sales', join('cogs'), 'Total cost of sales'), ['tot', 'Gross profit', line(p => p.gross)],
         ...sec('Expenses', join('expenses'), 'Total expenses'), ['net', 'Net profit', line(p => p.net)]] };
   }
+  if (R.kind === 'sales' || R.kind === 'expenses') {
+    const list = C.byContact(S, R.kind, R.from, R.to);
+    return { columns: [R.kind === 'sales' ? 'Sales' : 'Purchases', R.kind === 'sales' ? 'Received' : 'Paid'], excluded: [], rows: [...list.map(x => ['', x.name, [x.count, x.amount], x.id]), ['net', 'Total', [C.sum(list, x => x.count), C.sum(list, x => x.amount)]]] };
+  }
   const b = C.balanceSheet(S, R.to), x = (rows, total) => ({ rows, total });
   return { columns: [], excluded: [], rows: [...sec('What the business has', x(b.assets, b.totalAssets), 'Total assets'), ...sec('What it owes', x(b.liabilities, b.totalLiabilities), 'Total liabilities'),
     ...sec("Owner's share", x(b.equity, b.totalEquity), 'Total equity'), ['net', 'Liabilities plus equity', [b.totalLiabilities + b.totalEquity]]] };
 }
 function reports() {
-  const pl = R.kind === 'pl', valid = C.isDate(R.to) && (!pl || (C.isDate(R.from) && R.from <= R.to && +R.to.slice(0, 4) - +R.from.slice(0, 4) < 20));
-  const { rows, excluded, columns } = valid ? reportRows() : { rows: [], excluded: [], columns: [] }, wide = columns.length > 0;
+  const pl = R.kind === 'pl', ranged = R.kind !== 'bs', valid = C.isDate(R.to) && (!ranged || (C.isDate(R.from) && R.from <= R.to && +R.to.slice(0, 4) - +R.from.slice(0, 4) < 20));
+  const { rows, excluded, columns } = valid ? reportRows() : { rows: [], excluded: [], columns: [] }, table = columns.length > 0, wide = pl && table;
+  const title = { pl: 'profit and loss', bs: 'balance sheet', sales: 'sales by customer', expenses: 'spending by supplier' }[R.kind];
   return head('Reports', `<button data-act="print">Print or save PDF</button><button data-act="report-csv">Download CSV</button>`) +
-    `<div class="noprint"><div class="grid">${pick('Report', 'r-kind', opt('pl', 'Profit and loss', R.kind) + opt('bs', 'Balance sheet', R.kind))}
+    `<div class="noprint"><div class="grid">${pick('Report', 'r-kind', opt('pl', 'Profit and loss', R.kind) + opt('sales', 'Sales by customer', R.kind) + opt('expenses', 'Spending by supplier', R.kind) + opt('bs', 'Balance sheet', R.kind))}
       ${pl ? pick('Show', 'r-cols', opt('total', 'One total', R.cols) + opt('month', 'Month by month', R.cols) + opt('year', 'Year by year', R.cols))
-        + pick('Counting', 'r-basis', opt('cash', 'Cash basis, when money moves', R.basis) + opt('accrual', 'Accrual, when invoiced or billed', R.basis)) + field('From', 'r-from', R.from, 'type="date"') : ''}
-      ${field(pl ? 'To' : 'As of', 'r-to', R.to, 'type="date"')}</div>
-      ${pl ? `<div class="row" style="margin-bottom:18px">${presets().map(([n, f, t]) => `<button data-act="preset" data-from="${f}" data-to="${t}" ${f === R.from && t === R.to ? 'aria-pressed="true"' : ''}>${n}</button>`).join('')}</div>` : ''}</div>
+        + pick('Counting', 'r-basis', opt('cash', 'Cash basis, when money moves', R.basis) + opt('accrual', 'Accrual, when invoiced or billed', R.basis)) : ''}${ranged ? field('From', 'r-from', R.from, 'type="date"') : ''}
+      ${field(ranged ? 'To' : 'As of', 'r-to', R.to, 'type="date"')}</div>
+      ${ranged ? `<div class="row" style="margin-bottom:18px">${presets().map(([n, f, t]) => `<button data-act="preset" data-from="${f}" data-to="${t}" ${f === R.from && t === R.to ? 'aria-pressed="true"' : ''}>${n}</button>`).join('')}</div>` : ''}</div>
     ${excluded.map(e => `<p class="note">The QuickBooks figures for ${day(e.from)} to ${day(e.to)} are one block, so they cannot be split and are left out here. Choose dates that include all of it.</p>`).join('')}
-    ${valid ? `<div class="report${wide ? ' wide' : ''}"><h2>${esc(S.business.name)}: ${pl ? 'profit and loss' : 'balance sheet'}</h2><p class="mute">${pl ? `${day(R.from)} to ${day(R.to)}, ${R.basis} basis` : `As of ${day(R.to)}`}. Amounts in Ush.</p>
-    <div class="scroll" tabindex="0" role="region" aria-label="Report"><table>${wide ? `<thead><tr><th></th>${columns.map(c => `<th class="n">${c}</th>`).join('')}</tr></thead>` : ''}<tbody>${rows.map(([c, n, vs]) =>
-      `<tr class="${c}"><td>${esc(n)}</td>${vs.length ? vs.map(v => `<td class="n${v < 0 ? ' neg' : ''}">${wide && !v ? '-' : num(v)}</td>`).join('') : `<td colspan="${columns.length || 1}"></td>`}</tr>`).join('')}</tbody></table></div></div>`
+    ${valid ? `<div class="report${wide ? ' wide' : ''}"><h2>${esc(S.business.name)}: ${title}</h2><p class="mute">${ranged ? `${day(R.from)} to ${day(R.to)}${pl ? `, ${R.basis} basis` : ', money that moved in this period'}` : `As of ${day(R.to)}`}. Amounts in Ush.</p>
+    <div class="scroll" tabindex="0" role="region" aria-label="Report"><table>${table ? `<thead><tr><th></th>${columns.map(c => `<th class="n">${c}</th>`).join('')}</tr></thead>` : ''}<tbody>${rows.map(([c, n, vs, id]) =>
+      `<tr class="${c}"><td>${id ? `<a href="#/person/${esc(id)}">${esc(n)}</a>` : esc(n)}</td>${vs.length ? vs.map(v => `<td class="n${v < 0 ? ' neg' : ''}">${wide && !v ? '-' : num(v)}</td>`).join('') : `<td colspan="${columns.length || 1}"></td>`}</tr>`).join('')}</tbody></table></div></div>`
       : '<p class="err">Choose a From date that is before the To date, and no more than 20 years.</p>'}`;
 }
 
@@ -634,7 +657,7 @@ const ACTIONS = {
   preset: d => { R.from = d.from; R.to = d.to; render(); },
   'report-csv': () => {
     const x = reportRows(), q = v => `"${String(v ?? '').replace(/^([=+\-@])(?!\d)/, "'$1").replace(/"/g, '""')}"`;
-    download(`BwizyBites-${R.kind === 'pl' ? 'profit-and-loss' : 'balance-sheet'}-${R.to}.csv`, '\uFEFF' + [...(x.columns.length ? [['', '', x.columns]] : []), ...x.rows].map(([, n, vs]) => [n, ...vs].map(q).join(',')).join('\r\n'), 'text/csv');
+    download(`BwizyBites-${{ pl: 'profit-and-loss', bs: 'balance-sheet', sales: 'sales-by-customer', expenses: 'spending-by-supplier' }[R.kind]}-${R.to}.csv`, '\uFEFF' + [...(x.columns.length ? [['', '', x.columns]] : []), ...x.rows].map(([, n, vs]) => [n, ...vs].map(q).join(',')).join('\r\n'), 'text/csv');
   },
   product: d => {
     const p = S.products.find(x => x.id === d.id) || {};
@@ -702,8 +725,8 @@ function gate() {
 }
 
 // ---------- Router ----------
-const ROUTES = { '': home, sales, quotes, sale: (kind, quoteId) => saleForm(kind, null, quoteId), edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings, reminders: remindersPage };
-const SECTION = { reminders: '', quotes: 'sales', sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
+const ROUTES = { '': home, sales, quotes, sale: (kind, quoteId) => saleForm(kind, null, quoteId), edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings, reminders: remindersPage, person: personPage };
+const SECTION = { reminders: '', person: 'people', quotes: 'sales', sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
 function render() {
   if (status !== 'ready') return gate();
   $('#nav').hidden = false; document.body.classList.remove('locked');
