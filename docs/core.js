@@ -1,0 +1,405 @@
+// Accounting engine. No browser code here, so it can be tested with Node.
+// Amounts are whole shillings. In journal lines, + is a debit and - is a credit.
+// The journal is always derived from the saved documents, never stored, so the two cannot disagree.
+
+export const TYPES = {
+  cash: 'Cash account', income: 'Income', cogs: 'Cost of sales', expense: 'Expense',
+  equity: 'Equity', receivable: 'Receivable', payable: 'Payable',
+};
+
+const A = (id, name, type, system = false) => ({ id, name, type, system });
+
+export function newState() {
+  return {
+    version: 1,
+    business: { name: 'Bwizy Bites', address: '', phone: '', email: '', footer: '' },
+    nextNumber: 1001,
+    accounts: [
+      A('cash', 'Business Cash', 'cash'),
+      A('momo', 'MTN MoMo', 'cash'),
+      A('airtel', 'Airtel Money', 'cash'),
+      A('ar', 'Customers owe us', 'receivable', true),
+      A('ap', 'We owe suppliers', 'payable', true),
+      A('capital', "Owner's capital", 'equity', true),
+      A('drawings', "Owner's drawings", 'equity', true),
+      A('opening', 'Opening balances', 'equity', true),
+      A('cake-sales', 'Cake Sales', 'income'),
+      A('cookie-sales', 'Cookie Sales', 'income'),
+      A('discounts', 'Discounts given', 'income', true),
+      A('shipping', 'Shipping Income', 'income', true),
+      A('ingredients', 'Ingredients', 'cogs'),
+      A('packaging', 'Packaging Materials', 'cogs'),
+      A('production', 'Production Supplies', 'cogs'),
+      A('dues', 'Dues and subscriptions', 'expense'),
+      A('electricity', 'Electricity', 'expense'),
+      A('shopping-transport', 'Ingredient Shopping Transport', 'expense'),
+      A('kitchen', 'Kitchen Supplies', 'expense'),
+      A('momo-fees', 'Mobile Money Fees', 'expense', true),
+    ],
+    products: [
+      { id: 'buttercream', name: 'Buttercream Cake', accountId: 'cake-sales', rate: 0 },
+      { id: 'fondant', name: 'Fondant Cake', accountId: 'cake-sales', rate: 0 },
+      { id: 'cookies', name: 'Cookies', accountId: 'cookie-sales', rate: 0 },
+    ],
+    contacts: [], sales: [], expenses: [], transfers: [], imports: [],
+    lastBackup: null,
+  };
+}
+
+export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+export const sum = (xs, f = x => x) => xs.reduce((t, x) => t + f(x), 0);
+export const account = (s, id) => s.accounts.find(a => a.id === id);
+export const isDate = d => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d || '')) return false;
+  const t = new Date(d + 'T00:00:00Z');
+  return !isNaN(t) && t.toISOString().slice(0, 10) === d;
+};
+export function addDays(iso, n) {
+  const d = new Date(iso + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+const need = (ok, msg) => { if (!ok) throw new Error(msg); };
+const whole = n => Number.isSafeInteger(n);
+const needCash = (s, id) => need(account(s, id)?.type === 'cash', 'Choose a cash account.');
+
+// ---------- Totals ----------
+export const lineAmount = l => Math.round(l.qty * l.rate);
+export const subtotal = d => sum(d.items, lineAmount);
+export const saleTotal = d => subtotal(d) - (d.discount || 0) + (d.shipping || 0);
+export const expenseTotal = e => sum(e.lines, l => l.amount);
+export const paid = d => sum(d.payments, p => p.amount);
+export const saleBalance = d => (d.void ? 0 : saleTotal(d) - paid(d));
+export const expenseBalance = e => (e.void ? 0 : expenseTotal(e) - paid(e));
+
+export function saleStatus(d, today) {
+  if (d.void) return 'Void';
+  const b = saleBalance(d);
+  if (b <= 0) return 'Paid';
+  if (d.due && d.due < today) return 'Overdue';
+  return paid(d) > 0 ? 'Part paid' : 'Unpaid';
+}
+
+// ---------- Saving ----------
+function upsert(list, item) {
+  const i = list.findIndex(x => x.id === item.id);
+  if (i < 0) list.push(item); else list[i] = item;
+}
+
+function checkPayments(s, doc, total) {
+  for (const p of doc.payments) {
+    need(whole(p.amount) && p.amount > 0, 'Payments must be more than zero.');
+    needCash(s, p.accountId);
+    need(isDate(p.date) || doc.historical, 'Enter a payment date.');
+  }
+  need(paid(doc) <= total, 'Payments come to more than the total.');
+}
+
+// Invoices and receipts share one number sequence, as QuickBooks did.
+export function saveSale(s, input) {
+  const d = structuredClone(input);
+  need(d.type === 'invoice' || d.type === 'receipt', 'Choose invoice or receipt.');
+  need(isDate(d.date), 'Enter a valid date.');
+  need(s.contacts.some(c => c.id === d.customerId), 'Choose a customer.');
+  need(d.items.length, 'Add at least one item.');
+  for (const l of d.items) {
+    need(l.service, 'Every line needs an item.');
+    need(l.qty > 0 && Number.isFinite(l.qty), 'Quantities must be more than zero.');
+    need(whole(l.rate) && l.rate >= 0, 'Prices must be whole shillings.');
+    need(account(s, l.accountId)?.type === 'income', 'Each item needs an income account.');
+  }
+  d.discount ||= 0; d.shipping ||= 0; d.payments ||= [];
+  need(whole(d.discount) && d.discount >= 0 && whole(d.shipping) && d.shipping >= 0, 'Discount and delivery must be whole shillings.');
+  need(d.discount <= subtotal(d), 'The discount is more than the items.');
+  const total = saleTotal(d);
+  need(total > 0, 'The total must be more than zero.');
+  if (d.type === 'receipt') {
+    needCash(s, d.payments[0]?.accountId);
+    d.payments = [{ id: d.payments[0].id || uid(), date: d.date, accountId: d.payments[0].accountId, amount: total, note: 'Payment' }];
+  }
+  checkPayments(s, d, total);
+  if (d.historical) need(paid(d) === total, 'Only fully paid sales can be marked as already in QuickBooks.');
+  if (!d.id) d.id = uid();
+  const old = s.sales.find(x => x.id === d.id);
+  if (old) d.number = old.number;
+  else if (d.number == null) {
+    const used = new Set(s.sales.map(x => x.number));
+    let n = s.nextNumber;
+    while (used.has(n)) n++;
+    d.number = n;
+    s.nextNumber = n + 1;
+  }
+  need(!s.sales.some(x => x.number === d.number && x.id !== d.id), `Number ${d.number} is already used.`);
+  upsert(s.sales, d);
+  return d;
+}
+
+export function saveExpense(s, input) {
+  const e = structuredClone(input);
+  need(isDate(e.date), 'Enter a valid date.');
+  need(!e.supplierId || s.contacts.some(c => c.id === e.supplierId), 'Choose a supplier.');
+  need(e.lines.length, 'Add at least one line.');
+  for (const l of e.lines) {
+    need(['cogs', 'expense'].includes(account(s, l.accountId)?.type), 'Choose a category for every line.');
+    need(whole(l.amount) && l.amount > 0, 'Amounts must be whole shillings, more than zero.');
+  }
+  e.payments ||= [];
+  const total = expenseTotal(e);
+  checkPayments(s, e, total);
+  need(paid(e) === total || e.supplierId, 'Choose the supplier you owe.');
+  if (e.historical) need(paid(e) === total, 'Only fully paid expenses can be marked as already in QuickBooks.');
+  if (!e.id) e.id = uid();
+  upsert(s.expenses, e);
+  return e;
+}
+
+export function addPayment(s, kind, id, payment) {
+  const doc = s[kind].find(x => x.id === id);
+  need(doc && !doc.void && !doc.historical, 'This document cannot take payments.');
+  const next = structuredClone(doc);
+  need(isDate(payment.date), 'Enter a payment date.');
+  next.payments.push({ id: uid(), note: 'Payment', ...payment });
+  checkPayments(s, next, kind === 'sales' ? saleTotal(next) : expenseTotal(next));
+  upsert(s[kind], next);
+}
+
+export function saveTransfer(s, t) {
+  need(isDate(t.date), 'Enter a valid date.');
+  const from = account(s, t.from), to = account(s, t.to);
+  const ok = a => a && (a.type === 'cash' || a.type === 'equity');
+  need(ok(from) && ok(to) && from.id !== to.id, 'Choose two different accounts.');
+  need(from.type === 'cash' || to.type === 'cash', 'One side must be a cash account.');
+  need(whole(t.amount) && t.amount > 0, 'Enter an amount more than zero.');
+  need(whole(t.fee || 0) && (t.fee || 0) >= 0, 'The fee must be whole shillings.');
+  need(!t.fee || from.type === 'cash', 'A fee needs a cash account to come out of.');
+  upsert(s.transfers, { ...t, fee: t.fee || 0, id: t.id || uid() });
+}
+
+// ---------- Journal ----------
+// Splits a document across its payments for cash basis. Works from running
+// totals so rounding never drifts, and every entry balances exactly.
+function cashEntries(doc, parts, total, direction, base) {
+  const out = [];
+  let cum = 0;
+  let prev = parts.map(() => 0);
+  for (const p of [...doc.payments].sort((a, b) => a.date.localeCompare(b.date))) {
+    cum += p.amount;
+    const now = parts.map(x => Math.round((x.amount * cum) / total));
+    now[now.length - 1] = -direction * cum - sum(now.slice(0, -1));
+    out.push({
+      ...base, date: p.date,
+      lines: [{ accountId: p.accountId, amount: direction * p.amount },
+        ...parts.map((x, i) => ({ accountId: x.accountId, amount: now[i] - prev[i] }))],
+    });
+    prev = now;
+  }
+  return out;
+}
+
+export function journal(s, basis = 'accrual') {
+  const out = [];
+  const who = id => s.contacts.find(c => c.id === id)?.name || '';
+  const post = (doc, parts, total, direction, control, base) => {
+    if (basis === 'cash') return out.push(...cashEntries(doc, parts, total, direction, base));
+    out.push({ ...base, date: doc.date, lines: [{ accountId: control, amount: direction * total }, ...parts] });
+    for (const p of doc.payments) {
+      out.push({ ...base, date: p.date, lines: [
+        { accountId: p.accountId, amount: direction * p.amount }, { accountId: control, amount: -direction * p.amount }] });
+    }
+  };
+  for (const d of s.sales) {
+    if (d.void || d.historical) continue;
+    const parts = d.items.map(l => ({ accountId: l.accountId, amount: -lineAmount(l) }));
+    if (d.shipping) parts.push({ accountId: 'shipping', amount: -d.shipping });
+    if (d.discount) parts.push({ accountId: 'discounts', amount: d.discount });
+    post(d, parts, saleTotal(d), 1, 'ar', {
+      kind: 'sales', id: d.id, memo: `${d.type === 'invoice' ? 'Invoice' : 'Receipt'} ${d.number} · ${who(d.customerId)}` });
+  }
+  for (const e of s.expenses) {
+    if (e.void || e.historical) continue;
+    const parts = e.lines.map(l => ({ accountId: l.accountId, amount: l.amount }));
+    const names = [...new Set(e.lines.map(l => account(s, l.accountId).name))].join(', ');
+    post(e, parts, expenseTotal(e), -1, 'ap', {
+      kind: 'expenses', id: e.id, memo: names + (e.supplierId ? ` · ${who(e.supplierId)}` : '') });
+  }
+  for (const t of s.transfers) {
+    const lines = [{ accountId: t.to, amount: t.amount }, { accountId: t.from, amount: -t.amount - t.fee }];
+    if (t.fee) lines.push({ accountId: 'momo-fees', amount: t.fee });
+    out.push({ kind: 'transfers', id: t.id, date: t.date, lines,
+      memo: `${account(s, t.from).name} → ${account(s, t.to).name}${t.note ? ' · ' + t.note : ''}` });
+  }
+  for (const m of s.imports) {
+    const lines = m.lines.map(l => ({
+      accountId: l.accountId, amount: account(s, l.accountId).type === 'income' ? -l.amount : l.amount }));
+    lines.push({ accountId: 'opening', amount: -sum(lines, l => l.amount) });
+    out.push({ kind: 'imports', id: m.id, date: m.to, from: m.from, to: m.to, memo: 'QuickBooks totals', lines });
+  }
+  return out;
+}
+
+// ---------- Reports ----------
+export function profitAndLoss(s, from, to, basis = 'cash') {
+  const totals = new Map();
+  const excluded = [];
+  for (const e of journal(s, basis)) {
+    if (e.kind === 'imports') {
+      // Imported totals cover a whole period and cannot be split into months.
+      if (!(from <= e.from && e.to <= to)) {
+        if (e.from <= to && e.to >= from) excluded.push({ from: e.from, to: e.to });
+        continue;
+      }
+    } else if (e.date < from || e.date > to) continue;
+    for (const l of e.lines) totals.set(l.accountId, (totals.get(l.accountId) || 0) + l.amount);
+  }
+  const section = type => {
+    const rows = s.accounts.filter(a => a.type === type && totals.get(a.id))
+      .map(a => ({ id: a.id, name: a.name, amount: totals.get(a.id) * (type === 'income' ? -1 : 1) }));
+    return { rows, total: sum(rows, r => r.amount) };
+  };
+  const income = section('income'), cogs = section('cogs'), expenses = section('expense');
+  const gross = income.total - cogs.total;
+  return { income, cogs, expenses, gross, net: gross - expenses.total, excluded };
+}
+
+export function balances(s, asOf = '9999-12-31') {
+  const b = Object.fromEntries(s.accounts.map(a => [a.id, 0]));
+  for (const e of journal(s)) if (e.date <= asOf) for (const l of e.lines) b[l.accountId] += l.amount;
+  return b;
+}
+
+export function balanceSheet(s, asOf) {
+  const b = balances(s, asOf);
+  const rows = (types, sign) => s.accounts.filter(a => types.includes(a.type) && b[a.id])
+    .map(a => ({ id: a.id, name: a.name, amount: b[a.id] * sign }));
+  const assets = rows(['cash', 'receivable'], 1);
+  const liabilities = rows(['payable'], -1);
+  const equity = rows(['equity'], -1);
+  const earnings = -sum(s.accounts.filter(a => ['income', 'cogs', 'expense'].includes(a.type)), a => b[a.id]);
+  if (earnings) equity.push({ id: 'earnings', name: 'Profit to date', amount: earnings });
+  return { assets, liabilities, equity,
+    totalAssets: sum(assets, r => r.amount), totalLiabilities: sum(liabilities, r => r.amount), totalEquity: sum(equity, r => r.amount) };
+}
+
+export function register(s, accountId) {
+  let balance = 0;
+  return journal(s)
+    .map(e => ({ ...e, amount: sum(e.lines.filter(l => l.accountId === accountId), l => l.amount) }))
+    .filter(e => e.amount)
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map(e => ({ ...e, balance: (balance += e.amount) }));
+}
+
+// ---------- QuickBooks import ----------
+export function parseCSV(text) {
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+  text = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false; } else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n') { row.push(cell.replace(/\r$/, '')); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
+export function parseMoney(text) {
+  const t = String(text ?? '').trim();
+  if (!t) return null;
+  const neg = /^\(.*\)$/.test(t) || t.includes('-');
+  const digits = t.replace(/^\(|\)$/g, '').replace(/ush|ugx|[,\s-]/gi, '');
+  if (!/^\d+(\.\d+)?$/.test(digits)) return null;
+  const n = Math.round(Number(digits));
+  return neg && n ? -n : n;
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+export function parsePeriod(text) {
+  const halves = String(text).split(/\s*[-–—]\s*/);
+  if (halves.length !== 2) return null;
+  const read = h => {
+    const month = MONTHS.indexOf((h.match(/[a-z]{3,}/i)?.[0] || '').slice(0, 3).toLowerCase());
+    return { month, year: h.match(/\b\d{4}\b/)?.[0], day: h.match(/\b\d{1,2}\b/)?.[0] };
+  };
+  const [a, b] = halves.map(read);
+  if (b.month < 0) return null;
+  const year = b.year || a.year;
+  if (!year || a.month < 0) return null;
+  const iso = (y, m, d) => `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const last = new Date(Date.UTC(+year, b.month + 1, 0)).getUTCDate();
+  return { from: iso(a.year || year, a.month, a.day || 1), to: iso(year, b.month, b.day || last) };
+}
+
+const SECTIONS = [
+  [/^(other )?income$|^revenue$/i, 'income'],
+  [/^cost of (sales|goods sold)$/i, 'cogs'],
+  [/^(other )?expenses?$/i, 'expense'],
+];
+
+export function parseQuickBooksPL(text) {
+  const rows = parseCSV(text);
+  need(rows.slice(0, 6).some(r => /profit and loss/i.test(r[0] || '')), 'This is not a QuickBooks Profit and Loss CSV.');
+  need(!rows.some(r => r.filter(c => parseMoney(c) !== null).length > 1),
+    'This report has several amount columns. Export it with a single Total column.');
+  const period = rows.slice(0, 6).map(r => parsePeriod(r[0] || '')).find(Boolean) || { from: '', to: '' };
+  const lines = [], stated = {};
+  let type = null;
+  for (const r of rows) {
+    const name = (r[0] || '').trim();
+    const amount = parseMoney(r.slice(1).find(c => c.trim()) || '');
+    if (!name) continue;
+    if (/^gross profit$/i.test(name)) { stated.gross = amount; continue; }
+    if (/^net (earnings|income|profit)$/i.test(name)) { stated.net = amount; continue; }
+    const total = name.match(/^total (?:for )?(.+)$/i);
+    if (total) {
+      const t = SECTIONS.find(([re]) => re.test(total[1]))?.[1];
+      if (t && amount !== null) stated[t] = (stated[t] || 0) + amount;
+      continue; // other "Total ..." rows are sub-totals of lines already read
+    }
+    const section = SECTIONS.find(([re]) => re.test(name));
+    if (section && amount === null) { type = section[1]; continue; }
+    if (type && amount) lines.push({ name, type, amount });
+  }
+  need(lines.length, 'No amounts were found in this file.');
+  const by = t => sum(lines.filter(l => l.type === t), l => l.amount);
+  const got = { income: by('income'), cogs: by('cogs'), expense: by('expense') };
+  got.gross = got.income - got.cogs;
+  got.net = got.gross - got.expense;
+  const checks = ['income', 'cogs', 'gross', 'expense', 'net'].filter(k => stated[k] != null)
+    .map(k => ({ key: k, stated: stated[k], got: got[k], ok: stated[k] === got[k] }));
+  return { ...period, lines, checks, net: got.net };
+}
+
+export function importQuickBooks(s, parsed) {
+  need(isDate(parsed.from) && isDate(parsed.to) && parsed.from <= parsed.to, 'Enter the period this report covers.');
+  need(parsed.checks.some(c => c.key === 'net') && parsed.checks.every(c => c.ok), 'The lines do not add up to the totals in the file.');
+  // A newer report for an overlapping period replaces the old one, so nothing is counted twice.
+  s.imports = s.imports.filter(m => m.to < parsed.from || m.from > parsed.to);
+  const lines = parsed.lines.map(l => {
+    let a = s.accounts.find(x => x.type === l.type && x.name.toLowerCase() === l.name.toLowerCase());
+    if (!a) s.accounts.push(a = A(uid(), l.name, l.type));
+    return { accountId: a.id, amount: l.amount };
+  });
+  s.imports.push({ id: uid(), from: parsed.from, to: parsed.to, lines });
+}
+
+export const coveredByImport = (s, date) => s.imports.some(m => m.from <= date && date <= m.to);
+
+export function checkBackup(data) {
+  const lists = ['accounts', 'products', 'contacts', 'sales', 'expenses', 'transfers', 'imports'];
+  need(data?.version === 1 && data.business && whole(data.nextNumber) && lists.every(k => Array.isArray(data[k])),
+    'This is not a Bwizy Bites backup file.');
+  const ids = new Set(data.accounts.map(a => a.id));
+  need(['ar', 'ap', 'opening', 'capital', 'drawings', 'discounts', 'shipping', 'momo-fees'].every(id => ids.has(id)), 'The backup is missing accounts.');
+  try {
+    for (const basis of ['accrual', 'cash']) for (const e of journal(data, basis)) {
+      need(sum(e.lines, l => l.amount) === 0 && e.lines.every(l => ids.has(l.accountId)), 'unbalanced');
+    }
+  } catch { throw new Error('The backup file is damaged.'); }
+  return data;
+}

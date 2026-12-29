@@ -1,0 +1,125 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as c from '../docs/core.js';
+
+// Invented figures. Real business records are never committed.
+const CSV = `\uFEFFDemo Bakery,\r\nProfit and Loss,\r\n"1 January-29 December, 2026",\r\n\r\n,Total\r\nIncome,\r\nCake Sales,"1,000,000.00"\r\nDiscounts given,"-50,000.00"\r\nTotal Income,"Ush950,000.00"\r\nCost of Sales,\r\nIngredients,"300,000.00"\r\nTotal Cost of Sales,"Ush300,000.00"\r\nGross Profit,"Ush650,000.00"\r\nExpenses,\r\nGas,"100,000.00"\r\nTotal Expenses,"Ush100,000.00"\r\nNet Earnings,"Ush550,000.00"\r\n\r\n"Cash Basis Tuesday, 29 December 2026 09:48 PM GMT+03:00",\r\n`;
+
+const setup = () => {
+  const s = c.newState();
+  s.contacts.push({ id: 'cu', kind: 'customer', name: 'Ann' }, { id: 'su', kind: 'supplier', name: 'Shop' });
+  return s;
+};
+const item = (rate, accountId = 'cake-sales', qty = 1) => ({ service: 'Cake', accountId, qty, rate, description: '' });
+const pay = (amount, date, accountId = 'momo') => ({ id: c.uid(), amount, date, accountId, note: 'Payment' });
+const invoice = (o = {}) => ({ type: 'invoice', date: '2027-01-10', customerId: 'cu', items: [item(100000)], payments: [], ...o });
+const balanced = s => {
+  for (const b of ['cash', 'accrual']) for (const e of c.journal(s, b)) assert.equal(c.sum(e.lines, l => l.amount), 0);
+  const bs = c.balanceSheet(s, '2099-01-01');
+  assert.equal(bs.totalAssets, bs.totalLiabilities + bs.totalEquity);
+};
+
+test('invoices and receipts share one automatic number sequence', () => {
+  const s = setup(); s.nextNumber = 1220;
+  assert.equal(c.saveSale(s, invoice()).number, 1220);
+  const r = c.saveSale(s, { ...invoice(), type: 'receipt', payments: [{ accountId: 'cash' }] });
+  assert.equal(r.number, 1221);
+  assert.equal(c.saleBalance(r), 0);
+  assert.equal(c.saveSale(s, { ...r, notes: 'edited' }).number, 1221);
+  assert.equal(s.nextNumber, 1222);
+  s.nextNumber = 1220;
+  assert.equal(c.saveSale(s, invoice()).number, 1222);
+});
+
+test('cash basis counts payments, accrual counts the invoice', () => {
+  const s = setup();
+  c.saveSale(s, invoice({ payments: [pay(40000, '2027-01-10')] }));
+  const id = s.sales[0].id;
+  c.addPayment(s, 'sales', id, { amount: 60000, date: '2027-02-03', accountId: 'airtel' });
+  assert.equal(c.profitAndLoss(s, '2027-01-01', '2027-01-31', 'cash').net, 40000);
+  assert.equal(c.profitAndLoss(s, '2027-01-01', '2027-01-31', 'accrual').net, 100000);
+  assert.equal(c.profitAndLoss(s, '2027-01-01', '2027-02-28', 'cash').net, 100000);
+  assert.equal(c.balances(s).momo, 40000);
+  assert.equal(c.balances(s).ar, 0);
+  assert.throws(() => c.addPayment(s, 'sales', id, { amount: 1, date: '2027-02-04', accountId: 'cash' }), /more than the total/);
+  balanced(s);
+});
+
+test('cash basis rounding never loses a shilling', () => {
+  const s = setup();
+  c.saveSale(s, invoice({ items: [item(33333), item(33333, 'cookie-sales'), item(33335)], discount: 101, shipping: 7,
+    payments: [pay(1, '2027-01-10'), pay(33333, '2027-01-11'), pay(66573, '2027-01-12')] }));
+  const a = c.profitAndLoss(s, '2027-01-01', '2027-12-31', 'cash');
+  assert.deepEqual(a, c.profitAndLoss(s, '2027-01-01', '2027-12-31', 'accrual'));
+  assert.equal(a.net, 99907);
+  balanced(s);
+});
+
+test('cost of sales is kept apart from expenses, and unpaid bills are owed', () => {
+  const s = setup();
+  c.saveExpense(s, { date: '2027-01-05', supplierId: 'su', payments: [],
+    lines: [{ accountId: 'ingredients', amount: 50000 }, { accountId: 'electricity', amount: 20000 }] });
+  const p = c.profitAndLoss(s, '2027-01-01', '2027-01-31', 'accrual');
+  assert.deepEqual([p.cogs.total, p.gross, p.expenses.total, p.net], [50000, -50000, 20000, -70000]);
+  assert.equal(c.profitAndLoss(s, '2027-01-01', '2027-01-31', 'cash').net, 0);
+  assert.equal(c.balances(s).ap, -70000);
+  c.addPayment(s, 'expenses', s.expenses[0].id, { amount: 70000, date: '2027-01-20', accountId: 'cash' });
+  assert.equal(c.profitAndLoss(s, '2027-01-01', '2027-01-31', 'cash').net, -70000);
+  balanced(s);
+});
+
+test('transfers move money without changing profit, except the fee', () => {
+  const s = setup();
+  c.saveTransfer(s, { date: '2027-01-01', from: 'opening', to: 'momo', amount: 100000 });
+  c.saveTransfer(s, { date: '2027-01-02', from: 'momo', to: 'cash', amount: 50000, fee: 1500 });
+  const b = c.balances(s);
+  assert.deepEqual([b.momo, b.cash], [48500, 50000]);
+  assert.equal(c.profitAndLoss(s, '2027-01-01', '2027-01-31').net, -1500);
+  assert.equal(c.register(s, 'momo').at(-1).balance, 48500);
+  balanced(s);
+});
+
+test('QuickBooks import ties to the file and never double counts', () => {
+  const s = setup();
+  const p = c.parseQuickBooksPL(CSV);
+  assert.deepEqual([p.from, p.to, p.net], ['2026-01-01', '2026-12-29', 550000]);
+  assert.equal(p.checks.length, 5);
+  assert.ok(p.checks.every(x => x.ok));
+  c.importQuickBooks(s, p); c.importQuickBooks(s, p);
+  assert.equal(s.imports.length, 1);
+  assert.equal(s.accounts.filter(a => a.name === 'Gas').length, 1);
+  c.saveSale(s, invoice({ date: '2026-10-07', historical: true, payments: [pay(100000, '')] }));
+  assert.equal(c.profitAndLoss(s, '2026-01-01', '2026-12-31').net, 550000);
+  const dec = c.profitAndLoss(s, '2026-12-01', '2026-12-31');
+  assert.equal(dec.net, 0);
+  assert.equal(dec.excluded.length, 1);
+  assert.throws(() => c.importQuickBooks(s, c.parseQuickBooksPL(CSV.replace('300,000.00"\r\nTotal', '300,001.00"\r\nTotal'))), /add up/);
+  balanced(s);
+});
+
+test('void removes a sale from the books; bad input and backups are refused', () => {
+  const s = setup();
+  c.saveSale(s, invoice({ payments: [pay(100000, '2027-01-10')] }));
+  s.sales[0].void = true;
+  assert.equal(c.balances(s).momo, 0);
+  assert.throws(() => c.saveSale(s, invoice({ customerId: 'x' })), /customer/);
+  assert.throws(() => c.saveSale(s, invoice({ date: '2027-02-30' })), /date/);
+  assert.throws(() => c.checkBackup({}), /backup/);
+  assert.ok(c.checkBackup(JSON.parse(JSON.stringify(s))));
+});
+
+test('period and money formats', () => {
+  assert.deepEqual(c.parsePeriod('January - December 2026'), { from: '2026-01-01', to: '2026-12-31' });
+  assert.deepEqual(c.parsePeriod('January 1 - June 30, 2026'), { from: '2026-01-01', to: '2026-06-30' });
+  assert.equal(c.parsePeriod('Profit and Loss'), null);
+  assert.equal(c.parseMoney('Ush-1,200.00'), -1200);
+  assert.equal(c.parseMoney('(500)'), -500);
+  assert.equal(c.parseMoney('Total'), null);
+});
+
+test('the vault opens only with the right code', async () => {
+  const { lock, unlock } = await import('../docs/vault.js');
+  const box = await lock('hello', 'ABCDE-FGHJK-LMNPQ-23456');
+  assert.equal(await unlock(box, 'abcde fghjk lmnpq 23456'), 'hello');
+  await assert.rejects(unlock(box, 'ABCDE-FGHJK-LMNPQ-23457'));
+});

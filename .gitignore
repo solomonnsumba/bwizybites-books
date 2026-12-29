@@ -1,0 +1,10 @@
+# Business records must never be published
+private/
+*.pdf
+*.csv
+*.json
+!docs/manifest.webmanifest
+!package.json
+*.jpg
+!docs/logo.jpg
+.DS_Store
