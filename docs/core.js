@@ -403,3 +403,30 @@ export function checkBackup(data) {
   } catch { throw new Error('The backup file is damaged.'); }
   return data;
 }
+
+// ---------- Database records ----------
+const LISTS = ['accounts', 'products', 'contacts', 'sales', 'expenses', 'transfers', 'imports'];
+// Same text for the same data, whatever order the fields come in.
+export const canon = v => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x));
+
+export function toRecords(s) {
+  const out = new Map([['meta', { version: 1, business: s.business, nextNumber: s.nextNumber, lastBackup: s.lastBackup }]]);
+  for (const kind of LISTS) s[kind].forEach((item, pos) => out.set(`${kind}:${encodeURIComponent(item.id)}`, { kind, pos, item }));
+  return out;
+}
+export function fromRecords(docs) {
+  const { version, business, nextNumber, lastBackup } = docs.get('meta');
+  const s = { version, business, nextNumber, lastBackup };
+  for (const kind of LISTS) s[kind] = [];
+  for (const d of [...docs.values()].filter(d => LISTS.includes(d.kind)).sort((a, b) => a.pos - b.pos)) s[d.kind].push(d.item);
+  return s;
+}
+// Position only orders the lists, so a changed position alone is not worth a write.
+export function changes(before, after) {
+  const set = [...after].filter(([id, d]) => { const b = before.get(id); return !b || canon(b.item ?? b) !== canon(d.item ?? d); });
+  return { set, remove: [...before.keys()].filter(id => !after.has(id)) };
+}
+export function mustMatch(latest, opened) {
+  need(!opened || canon(latest) === canon(opened), 'Someone else changed this while you had it open. Go back and open it again.');
+}

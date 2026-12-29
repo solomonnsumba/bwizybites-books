@@ -117,9 +117,16 @@ test('period and money formats', () => {
   assert.equal(c.parseMoney('Total'), null);
 });
 
-test('the vault opens only with the right code', async () => {
-  const { lock, unlock } = await import('../docs/vault.js');
-  const box = await lock('hello', 'ABCDE-FGHJK-LMNPQ-23456');
-  assert.equal(await unlock(box, 'abcde fghjk lmnpq 23456'), 'hello');
-  await assert.rejects(unlock(box, 'ABCDE-FGHJK-LMNPQ-23457'));
+test('database records round-trip and only real changes are written', () => {
+  const s = setup();
+  c.saveSale(s, invoice());
+  assert.equal(c.canon(c.fromRecords(c.toRecords(s))), c.canon(s));
+  const next = structuredClone(s);
+  c.saveSale(next, invoice());
+  next.contacts.shift();
+  const d = c.changes(c.toRecords(s), c.toRecords(next));
+  assert.deepEqual(d.set.map(x => x[0]).sort(), ['meta', 'sales:' + next.sales[1].id].sort());
+  assert.deepEqual(d.remove, ['contacts:cu']);
+  assert.throws(() => c.mustMatch({ a: 1 }, { a: 2 }), /Someone else/);
+  c.mustMatch({ a: 1, b: 2 }, { b: 2, a: 1, z: undefined });
 });

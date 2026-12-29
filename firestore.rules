@@ -1,0 +1,37 @@
+rules_version = '2';
+// Who may open the books is kept in access/main, not here, so no email address is published.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function email() { return request.auth.token.email.lower(); }
+    function access() { return get(/databases/$(db)/documents/access/main).data; }
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    function member() { return signedIn() && email() in access().emails; }
+    function owner() { return member() && email() == access().owner; }
+
+    match /access/main {
+      allow get: if member();
+      // The owner can change the list, but cannot hand over ownership or lock themselves out.
+      allow update: if owner()
+        && request.resource.data.keys().hasOnly(['owner', 'emails'])
+        && request.resource.data.owner == resource.data.owner
+        && request.resource.data.emails is list
+        && request.resource.data.emails.size() <= 20
+        && resource.data.owner in request.resource.data.emails;
+    }
+    match /starter/main {
+      allow get: if member();
+    }
+    // Every write must also move meta.rev on by one, so two devices can never overwrite each other.
+    function metaPath() { return /databases/$(db)/documents/records/meta; }
+    function nextRev() {
+      return getAfter(metaPath()).data.rev == (exists(metaPath()) ? get(metaPath()).data.rev : 0) + 1;
+    }
+    match /records/{id} {
+      allow read: if member();
+      allow create, update: if member() && nextRev()
+        && request.resource.data.by == email()
+        && request.resource.data.at == request.time;
+      allow delete: if member() && id != 'meta' && nextRev();
+    }
+  }
+}

@@ -1,18 +1,24 @@
 # Bwizy Bites Books
 
-Bookkeeping for a small bakery: invoices, receipts, expenses, cash accounts and reports. It is a static web app with no server and no dependencies.
+Bookkeeping for a small bakery: invoices, receipts, expenses, cash accounts and reports. A static web app on GitHub Pages with a Firebase (Firestore) database.
 
 ## Where the data lives
 
-- Books are saved in the browser on each device. Devices do not sync. Use **Settings > Download backup** often.
-- `docs/starter.enc` holds the starting books, encrypted with an access code (PBKDF2-SHA256, AES-256-GCM). The code is not in this repository.
-- The code protects the published file. On a device that is already set up, the lock screen only hides the books, so keep the device itself locked.
+- The books are in Firestore, shared by everyone who has access. Each device keeps a copy for reading offline. Saving needs the internet.
+- People sign in with Google. `firestore.rules` lets in only the addresses listed in the database, which the owner manages under **Settings > Who can open the books**.
+- The values in `docs/config.js` identify the project. They are public by design and give no access on their own.
+- The free Firebase plan has no automatic backups. Use **Settings > Download backup**.
 
 ## Work on it
 
     npm test
     npm start      # http://localhost:8123
 
-`docs/core.js` is the accounting engine, `docs/app.js` the interface and `docs/vault.js` the encryption.
+Sign-in works only on the live address, because localhost is not an authorised domain.
 
-To publish new starting books or change the code, edit the files in `private/` (gitignored), run `node tools/lock-starter.mjs`, then commit `docs/starter.enc`. This does not change books already open on a device. Old versions stay in git history and still open with the old code.
+- `docs/core.js`: accounting engine
+- `docs/cloud.js`: database and sign-in
+- `docs/app.js`: interface
+- `docs/vendor/`: Firebase web SDK 13.5.1, unchanged except for local import paths
+
+Every save is a transaction that raises `records/meta.rev` by one. This keeps invoice numbers unique and stops devices overwriting each other. The rules enforce it. `firestore.rules` is not deployed by a push: publish changes in the Firebase console under Firestore > Rules.

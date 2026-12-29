@@ -1,8 +1,8 @@
 // Network first, so updates arrive; falls back to the saved copy when offline.
-const CACHE = 'bwizybites-v1';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'vault.js', 'starter.enc', 'logo.jpg', 'icon-192.png', 'icon-512.png', 'manifest.webmanifest'];
+const CACHE = 'bwizybites-v2';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'cloud.js', 'config.js', 'vendor/firebase-app.js', 'vendor/firebase-auth.js', 'vendor/firebase-firestore.js', 'logo.jpg', 'icon-192.png', 'icon-512.png', 'manifest.webmanifest'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
-self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('bwizybites-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || !e.request.url.startsWith(self.registration.scope)) return;
   e.respondWith(fetch(e.request).then(r => {

@@ -1,7 +1,6 @@
 import * as C from './core.js';
-import { unlock } from './vault.js';
+import * as DB from './cloud.js';
 
-const KEY = 'bwizybites.books.v1';
 const $ = (q, el = document) => el.querySelector(q);
 const $$ = (q, el = document) => [...el.querySelectorAll(q)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -11,34 +10,20 @@ const day = d => (C.isDate(d) ? d.split('-').reverse().join('/') : '');
 const today = () => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, '0')).join('-'); };
 const main = $('#main'), dialog = $('#dialog');
 
-// ---------- Storage ----------
-let S;
-let broken = false;
-function load() {
-  const raw = localStorage.getItem(KEY);
-  if (!raw) return C.newState();
-  return C.checkBackup(JSON.parse(raw));
+// ---------- Books ----------
+let S = C.newState();
+let status = 'loading', info = {};
+// All changes go through here. The change runs on a copy, and only a finished save is shown.
+async function commit(change) {
+  const out = await DB.commit(change);
+  S = out.state;
+  return out.result;
 }
-try { S = load(); } catch { broken = true; S = C.newState(); }
-
-// All changes go through here: change a copy, save it, then use it. A failure changes nothing.
-function commit(change) {
-  if (broken) throw new Error('Your saved books could not be read. Restore a backup in Settings first.');
-  const next = load(); // re-read, in case another tab saved something
-  const result = change(next);
-  store(next);
-  return result;
+const OLD = 'bwizybites.books.v1'; // where this app kept its books before the database
+function oldBooks() {
+  try { return C.checkBackup(JSON.parse(localStorage.getItem(OLD))); } catch { return null; }
 }
-function store(next) {
-  try { localStorage.setItem(KEY, JSON.stringify(next)); } catch { throw new Error('This browser could not save. Download a backup, then free some space.'); }
-  S = next; broken = false;
-  navigator.storage?.persist?.();
-}
-addEventListener('storage', e => {
-  if (e.key !== KEY) return;
-  try { S = load(); } catch { return; }
-  if (!$('form', main) && !dialog.open) render();
-});
+const retireOld = () => { localStorage.setItem(OLD + '.moved', localStorage.getItem(OLD)); localStorage.removeItem(OLD); };
 
 // ---------- Helpers ----------
 let toastTimer;
@@ -74,20 +59,29 @@ function download(name, text, type) {
   a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+// Blocks a second tap while a save is on its way.
+async function submitting(form, fn, done = () => {}) {
+  if (form.dataset.busy) return;
+  form.dataset.busy = '1';
+  const btn = $('button:not([type=button])', form), label = btn.textContent, err = $('.err', form);
+  err.textContent = ''; btn.disabled = true; btn.textContent = 'Saving';
+  try { await fn(new FormData(form)); done(); } catch (e) { err.textContent = e.message; }
+  delete form.dataset.busy; btn.disabled = false; btn.textContent = label;
+}
 function modal(title, body, submit, onSubmit, cls = 'primary') {
   dialog.innerHTML = `<form><h2>${esc(title)}</h2>${body}<p class="err" role="alert"></p>
     <div class="row"><button class="${cls}">${esc(submit)}</button><button type="button" class="x" data-close>Cancel</button></div></form>`;
   $('[data-close]', dialog).onclick = () => dialog.close();
   $('form', dialog).onsubmit = e => {
     e.preventDefault();
-    try { onSubmit(new FormData(e.target)); dialog.close(); } catch (err) { $('.err', dialog).textContent = err.message; }
+    submitting(e.target, onSubmit, () => dialog.close());
   };
   dialog.showModal();
 }
 function onForm(form, fn) {
   form.onsubmit = e => {
     e.preventDefault();
-    try { fn(new FormData(form)); } catch (err) { $('.err', form).textContent = err.message; }
+    submitting(form, fn);
   };
 }
 const saved = msg => { toast(msg); render(); };
@@ -96,10 +90,10 @@ function contactDialog(kind, id, done) {
   const c = contact(id) || { kind };
   modal(`${id ? 'Edit' : 'New'} ${kind}`,
     `${field('Name', 'name', c.name, 'required maxlength="120"')}<div class="grid" style="margin-top:14px">${field('Phone', 'phone', c.phone, 'type="tel"')}${field('Email', 'email', c.email, 'type="email"')}</div>
-     <label>Address<textarea name="address" rows="2">${esc(c.address)}</textarea></label>`, 'Save', f => {
+     <label>Address<textarea name="address" rows="2">${esc(c.address)}</textarea></label>`, 'Save', async f => {
       const item = { id: id || C.uid(), kind, ...Object.fromEntries(['name', 'phone', 'email', 'address'].map(k => [k, f.get(k).trim()])) };
       if (!item.name) throw new Error('Enter a name.');
-      commit(s => { const i = s.contacts.findIndex(x => x.id === item.id); if (i < 0) s.contacts.push(item); else s.contacts[i] = item; });
+      await commit(s => { const i = s.contacts.findIndex(x => x.id === item.id); C.mustMatch(s.contacts[i], id ? c : null); if (i < 0) s.contacts.push(item); else s.contacts[i] = item; });
       done(item);
     });
 }
@@ -136,16 +130,18 @@ const head = (title, actions = '') => `<div class="head"><h1>${esc(title)}</h1><
 const cashTiles = b => `<div class="cash">${S.accounts.filter(a => a.type === 'cash' && (!a.archived || b[a.id])).map(a =>
   `<a href="#/money/${esc(a.id)}">${esc(a.name)}<b class="${b[a.id] < 0 ? 'neg' : ''}"><small>${b[a.id] < 0 ? '-' : ''}Ush</small> ${num(Math.abs(b[a.id]))}</b></a>`).join('')}</div>`;
 
+const oldEntries = () => { const o = oldBooks(); return o && (o.transfers.length || o.expenses.length || o.sales.some(d => !d.historical)); };
 function home() {
   const t = today(), b = C.balances(S, t), year = t.slice(0, 4);
   const p = C.profitAndLoss(S, `${year}-01-01`, `${year}-12-31`, 'cash');
   const owed = S.sales.filter(d => C.saleBalance(d) > 0).sort((x, y) => (x.due || x.date).localeCompare(y.due || y.date));
   const empty = !S.sales.length && !S.expenses.length && !S.imports.length && !S.transfers.length;
-  const stale = !empty && (!S.lastBackup || C.addDays(S.lastBackup, 7) <= t);
+  const stale = !empty && (!S.lastBackup || C.addDays(S.lastBackup, 30) <= t);
   return head('Bwizy Bites', `<a class="btn primary" href="#/sale/receipt">New receipt</a><a class="btn" href="#/sale/invoice">New invoice</a><a class="btn" href="#/expense">New expense</a>`) +
     (empty ? `<div class="note"><p><b>Set up your books.</b> Restore a backup, or import a QuickBooks Profit and Loss CSV.</p>
       <div class="row"><a class="btn primary" href="#/settings">Go to Settings</a></div></div>` : '') +
-    (stale ? `<div class="note"><p><b>Back up your books.</b> They are saved only in this browser. ${S.lastBackup ? 'Last backup: ' + day(S.lastBackup) + '.' : 'You have not made a backup yet.'}</p>
+    (oldEntries() ? '<div class="note"><p><b>This device has older entries that are not in the shared books.</b> Download them, then enter anything missing.</p><div class="row"><button data-act="save-old">Download old entries</button></div></div>' : '') +
+    (stale ? `<div class="note"><p><b>Back up your books.</b> Keep a copy of your own. ${S.lastBackup ? 'Last backup: ' + day(S.lastBackup) + '.' : 'You have not made a backup yet.'}</p>
       <div class="row"><button data-act="backup">Download backup</button></div></div>` : '') +
     (!empty && !S.transfers.some(x => x.from === 'opening') ? `<div class="note"><p><b>Enter how much money you have now.</b> The QuickBooks report does not say what is in Business Cash, MTN MoMo and Airtel Money.</p><div class="row"><a class="btn" href="#/money">Set opening balances</a></div></div>` : '') +
     cashTiles(b) +
@@ -224,7 +220,7 @@ function wireSale(type, d) {
     recalc();
   });
   wireLines(form, saleLine, recalc); recalc();
-  onForm(form, fd => {
+  onForm(form, async fd => {
     const items = $$('.line', form).map(r => {
       const sel = $('[name=product]', r), p = S.products.find(x => x.id === sel.value);
       return { service: sel.value === 'keep' ? sel.dataset.service : p?.name, accountId: sel.value === 'keep' ? sel.dataset.account : p?.accountId,
@@ -238,7 +234,7 @@ function wireSale(type, d) {
       const dep = readMoney(fd.get('deposit'), 'Deposit');
       if (dep) doc.payments = [{ id: C.uid(), date: doc.date, accountId: fd.get('accountId'), amount: dep, note: 'Deposit' }];
     }
-    const out = commit(s => C.saveSale(s, doc));
+    const out = await commit(s => { C.mustMatch(s.sales.find(x => x.id === d?.id), d); return C.saveSale(s, doc); });
     toast(`Saved ${type} ${out.number}`); go('#/doc/' + out.id);
   });
 }
@@ -308,11 +304,11 @@ function wireExpense(e, single) {
   wirePeople(form.elements.supplierId, 'supplier'); wireHistorical(form, !e);
   const recalc = () => { $('#total').textContent = ush(C.sum($$('.line', form), r => quiet(val(r, 'amount')))); };
   wireLines(form, expenseLine, recalc); recalc();
-  onForm(form, fd => {
+  onForm(form, async fd => {
     const lines = $$('.line', form).map(r => ({ accountId: val(r, 'accountId'), description: val(r, 'description'), amount: readMoney(val(r, 'amount')) }));
     const doc = { ...e, date: fd.get('date'), supplierId: fd.get('supplierId'), ref: fd.get('ref').trim(), lines, historical: !!fd.get('historical'), payments: e?.payments || [] };
     if (single) doc.payments = fd.get('payFrom') ? [{ id: C.uid(), date: doc.date, accountId: fd.get('payFrom'), amount: C.sum(lines, l => l.amount), note: 'Payment' }] : [];
-    commit(s => C.saveExpense(s, doc));
+    await commit(s => { C.mustMatch(s.expenses.find(x => x.id === e?.id), e); return C.saveExpense(s, doc); });
     toast('Expense saved'); go('#/expenses');
   });
 }
@@ -334,9 +330,9 @@ function transferDialog(id, opening) {
     `<p class="small mute">${opening ? 'Enter what was in the account when you started using this app.' : "Use Owner's capital for money you put in, and Owner's drawings for money you take out."}</p>
     <div class="grid">${field('Date', 'date', t.date, 'type="date" required')}${opening ? '' : pick('From', 'from', list(t.from))}${pick(opening ? 'Account' : 'To', 'to', opening ? acctOpts(t.to, 'cash') : list(t.to))}
     ${money('Amount', 'amount', t.amount)}${opening ? '' : money('Mobile money fee', 'fee', t.fee)}</div>${field('Note', 'note', t.note)}
-    ${id ? '<label class="check"><input type="checkbox" name="remove"><span>Delete this movement</span></label>' : ''}`, 'Save', f => {
-      if (f.get('remove')) commit(s => { s.transfers = s.transfers.filter(x => x.id !== id); });
-      else commit(s => C.saveTransfer(s, { id, date: f.get('date'), from: opening ? 'opening' : f.get('from'), to: f.get('to'), amount: readMoney(f.get('amount')), fee: readMoney(f.get('fee'), 'Fee'), note: f.get('note').trim() }));
+    ${id ? '<label class="check"><input type="checkbox" name="remove"><span>Delete this movement</span></label>' : ''}`, 'Save', async f => {
+      if (f.get('remove')) await commit(s => { s.transfers = s.transfers.filter(x => x.id !== id); });
+      else await commit(s => { if (id) C.mustMatch(s.transfers.find(x => x.id === id), t); C.saveTransfer(s, { id, date: f.get('date'), from: opening ? 'opening' : f.get('from'), to: f.get('to'), amount: readMoney(f.get('amount')), fee: readMoney(f.get('fee'), 'Fee'), note: f.get('note').trim() }); });
       saved('Money updated');
     });
 }
@@ -386,20 +382,20 @@ function reports() {
 
 // ---------- Settings ----------
 function settings() {
-  const b = S.business;
+  const b = S.business, shownNumber = S.nextNumber;
   queueMicrotask(() => {
     const f = $('#business'); if (!f) return;
-    onForm(f, fd => {
+    onForm(f, async fd => {
       const n = Number(fd.get('nextNumber'));
       if (!Number.isSafeInteger(n) || n < 1) throw new Error('The next number must be a whole number.');
-      commit(s => { for (const k of ['name', 'address', 'phone', 'email', 'footer']) s.business[k] = fd.get(k).trim(); s.nextNumber = n; });
+      await commit(s => { for (const k of ['name', 'address', 'phone', 'email', 'footer']) s.business[k] = fd.get(k).trim(); if (n !== shownNumber) s.nextNumber = n; });
       saved('Settings saved');
     });
     $('#restore').onchange = e => readFile(e.target, restore);
     $('#qb').onchange = e => readFile(e.target, qbPreview);
+    showPeople();
   });
-  return head('Settings', '<button data-act="lock">Lock now</button>') + (broken ? '<p class="note"><b>Your saved books could not be read.</b> Restore your latest backup below.</p>' : '') +
-    `<h2>Backup</h2><p>Your books are saved only in this browser on this device. Download a backup every week and keep it in Google Drive or email. To move to another device, restore the backup there.</p>
+  return head('Settings', '<button data-act="leave">Sign out</button>') + `<h2>Who can open the books</h2><div id="access"><p class="mute">Loading</p></div>` + `<h2>Backup</h2><p>Your books are in the online database and show on every device you sign in on. The free database keeps no older copies, so download a backup every month in case something is changed by mistake.</p>
     <div class="row"><button class="primary" data-act="backup">Download backup</button><label class="btn" for="restore">Restore backup</label><input type="file" id="restore" accept=".json" hidden></div>
     <h2>Import from QuickBooks</h2><p>Export Profit and Loss as CSV with one Total column. You will see a check of the totals before anything is saved.</p>
     <div class="row"><label class="btn" for="qb">Choose CSV file</label><input type="file" id="qb" accept=".csv" hidden></div>
@@ -410,6 +406,15 @@ function settings() {
     <h2>Items you sell</h2><table><tbody>${S.products.map(p => `<tr><td><button class="link" data-act="product" data-id="${esc(p.id)}">${esc(p.name)}</button>${p.archived ? ' (hidden)' : ''}</td><td>${esc(acct(p.accountId)?.name)}</td><td class="n">${p.rate ? num(p.rate) : ''}</td></tr>`).join('')}</tbody></table><p><button data-act="product">Add item</button></p>
     <h2>Accounts</h2><table><tbody>${Object.entries(C.TYPES).map(([t, label]) => S.accounts.filter(a => a.type === t).map(a => `<tr><td><button class="link" data-act="account" data-id="${esc(a.id)}">${esc(a.name)}</button>${a.archived ? ' (hidden)' : ''}</td><td>${label}</td></tr>`).join('')).join('')}</tbody></table><p><button data-act="account">Add account</button></p>`;
 }
+async function showPeople() {
+  const box = $('#access');
+  try {
+    const p = await DB.people();
+    box.innerHTML = `<table><tbody>${p.emails.map(e => `<tr><td>${esc(e)}${e === p.me ? ' (you)' : ''}</td><td>${e === p.owner ? 'Owner' : 'Can view and edit'}</td>
+      <td class="n">${p.isOwner && e !== p.owner ? `<button class="link" data-act="remove-person" data-email="${esc(e)}">Remove</button>` : ''}</td></tr>`).join('')}</tbody></table>
+      ${p.isOwner ? '<p><button data-act="add-person">Add person</button></p>' : '<p class="small mute">Only the owner can change this list.</p>'}`;
+  } catch { box.innerHTML = '<p class="mute">Connect to the internet to see this list.</p>'; }
+}
 async function readFile(input, fn) {
   const file = input.files[0]; input.value = '';
   if (!file) return;
@@ -418,47 +423,59 @@ async function readFile(input, fn) {
 function restore(text) {
   const data = C.checkBackup(JSON.parse(text));
   const has = S.sales.length + S.expenses.length + S.transfers.length + S.imports.length;
-  modal('Restore this file?', `<p>The file has ${data.sales.length} sales, ${data.expenses.length} expenses and ${data.contacts.length} people.</p>${has ? '<p><b>It replaces everything now in this browser.</b> Download a backup first if you are not sure.</p>' : ''}`,
-    'Restore', () => { store(data); saved('Books restored'); }, has ? 'danger' : 'primary');
+  modal('Restore this file?', `<p>The file has ${data.sales.length} sales, ${data.expenses.length} expenses and ${data.contacts.length} people.</p>${has ? '<p><b>It replaces all the books, on every device.</b> Download a backup first if you are not sure.</p>' : ''}`,
+    'Restore', async () => { await commit(s => { Object.assign(s, data); }); saved('Books restored'); }, has ? 'danger' : 'primary');
 }
 function qbPreview(text) {
   const p = C.parseQuickBooksPL(text);
   const names = { income: 'Total income', cogs: 'Total cost of sales', gross: 'Gross profit', expense: 'Total expenses', net: 'Net earnings' };
   modal('Import QuickBooks totals', `<div class="grid">${field('From', 'from', p.from, 'type="date" required')}${field('To', 'to', p.to, 'type="date" required')}</div>
     <table><thead><tr><th>Check</th><th class="n">In file</th><th class="n">Added up</th></tr></thead><tbody>${p.checks.map(c => `<tr><td>${names[c.key]}</td><td class="n">${num(c.stated)}</td><td class="n ${c.ok ? 'Paid' : 'neg'}">${num(c.got)}</td></tr>`).join('')}</tbody></table>
-    <p class="small mute">${p.lines.length} accounts. This replaces any earlier QuickBooks import for overlapping dates.</p>`, 'Import', f => {
-      commit(s => C.importQuickBooks(s, { ...p, from: f.get('from'), to: f.get('to') })); saved('QuickBooks totals imported');
+    <p class="small mute">${p.lines.length} accounts. This replaces any earlier QuickBooks import for overlapping dates.</p>`, 'Import', async f => {
+      await commit(s => C.importQuickBooks(s, { ...p, from: f.get('from'), to: f.get('to') })); saved('QuickBooks totals imported');
     });
 }
 
 // ---------- Actions ----------
-const confirmVoid = (kind, id, label) => modal(`Void ${label}?`, '<p>It stays on the list for your records, but no longer counts in any balance or report. This cannot be undone.</p>', 'Void', () => {
-  commit(s => { s[kind].find(x => x.id === id).void = true; }); saved('Voided');
+const confirmVoid = (kind, id, label) => modal(`Void ${label}?`, '<p>It stays on the list for your records, but no longer counts in any balance or report. This cannot be undone.</p>', 'Void', async () => {
+  await commit(s => { s[kind].find(x => x.id === id).void = true; }); saved('Voided');
 }, 'danger');
 function payDialog(kind, id) {
   const d = S[kind].find(x => x.id === id), owing = kind === 'sales' ? C.saleBalance(d) : C.expenseBalance(d);
-  modal(kind === 'sales' ? `Payment for invoice ${d.number}` : 'Pay supplier', `<p>Still owing: <b>${ush(owing)}</b></p><div class="grid">${money('Amount', 'amount', owing)}${field('Date', 'date', today(), 'type="date" required')}${pick(kind === 'sales' ? 'Paid into' : 'Paid from', 'accountId', acctOpts('', 'cash'))}</div>`, 'Save payment', f => {
-    commit(s => C.addPayment(s, kind, id, { amount: readMoney(f.get('amount')), date: f.get('date'), accountId: f.get('accountId') })); saved('Payment saved');
+  modal(kind === 'sales' ? `Payment for invoice ${d.number}` : 'Pay supplier', `<p>Still owing: <b>${ush(owing)}</b></p><div class="grid">${money('Amount', 'amount', owing)}${field('Date', 'date', today(), 'type="date" required')}${pick(kind === 'sales' ? 'Paid into' : 'Paid from', 'accountId', acctOpts('', 'cash'))}</div>`, 'Save payment', async f => {
+    await commit(s => C.addPayment(s, kind, id, { amount: readMoney(f.get('amount')), date: f.get('date'), accountId: f.get('accountId') })); saved('Payment saved');
   });
 }
 const ACTIONS = {
   print: () => print(),
-  lock: () => { sessionStorage.removeItem(FLAG); localStorage.removeItem(FLAG); render(); },
-  backup: () => {
-    if (broken) return toast('The saved books could not be read, so they cannot be backed up.');
-    commit(s => { s.lastBackup = today(); });
-    download(`BwizyBites-backup-${today()}.json`, JSON.stringify(S, null, 1), 'application/json'); render();
+  reload: () => location.reload(),
+  backup: async () => {
+    download(`BwizyBites-backup-${today()}.json`, JSON.stringify({ ...S, lastBackup: today() }, null, 1), 'application/json');
+    await commit(s => { s.lastBackup = today(); }); render();
   },
+  'sign-in': () => DB.signIn(),
+  leave: () => modal('Sign out?', '<p>This also removes the copy of the books kept on this device. The online books stay safe.</p>', 'Sign out', () => DB.leave()),
+  'add-person': () => modal('Add person', field('Google email address', 'email', '', 'type="email" required') + '<p class="small mute">They can see and change everything in the books.</p>', 'Add', async f => {
+    const p = await DB.people();
+    await DB.setPeople([...new Set([...p.emails, f.get('email').trim().toLowerCase()])]); saved('Person added');
+  }),
+  'remove-person': d => modal('Remove this person?', `<p>${esc(d.email)} will no longer be able to open the books.</p>`, 'Remove', async () => {
+    const p = await DB.people();
+    await DB.setPeople(p.emails.filter(e => e !== d.email)); saved('Person removed');
+  }, 'danger'),
+  'use-old': () => setUp(oldBooks()),
+  'use-starter': async () => setUp(null),
+  'save-old': () => { download('BwizyBites-old-books-from-this-device.json', JSON.stringify(oldBooks(), null, 1), 'application/json'); retireOld(); render(); },
   transfer: d => transferDialog(d.id), opening: () => transferDialog(null, true),
   contact: d => contactDialog(d.kind, d.id, () => saved('Saved')),
   'pay-sale': d => payDialog('sales', d.id), 'pay-expense': d => payDialog('expenses', d.id),
   'void-sale': d => confirmVoid('sales', d.id, 'number ' + S.sales.find(x => x.id === d.id).number),
   'void-expense': d => confirmVoid('expenses', d.id, 'this expense'),
-  unpay: d => modal('Remove this payment?', '<p>The amount will be owing again.</p>', 'Remove', () => {
-    commit(s => { const x = s[d.kind].find(y => y.id === d.id); x.payments = x.payments.filter(p => p.id !== d.pay); }); saved('Payment removed');
+  unpay: d => modal('Remove this payment?', '<p>The amount will be owing again.</p>', 'Remove', async () => {
+    await commit(s => { const x = s[d.kind].find(y => y.id === d.id); x.payments = x.payments.filter(p => p.id !== d.pay); }); saved('Payment removed');
   }, 'danger'),
-  'remove-import': d => modal('Remove these QuickBooks totals?', '<p>They will no longer show in your reports. You can import the CSV again.</p>', 'Remove', () => {
-    commit(s => { s.imports = s.imports.filter(m => m.id !== d.id); }); saved('Import removed');
+  'remove-import': d => modal('Remove these QuickBooks totals?', '<p>They will no longer show in your reports. You can import the CSV again.</p>', 'Remove', async () => {
+    await commit(s => { s.imports = s.imports.filter(m => m.id !== d.id); }); saved('Import removed');
   }, 'danger'),
   whatsapp: d => {
     const x = S.sales.find(y => y.id === d.id), c = contact(x.customerId), bal = C.saleBalance(x);
@@ -475,28 +492,28 @@ const ACTIONS = {
   product: d => {
     const p = S.products.find(x => x.id === d.id) || {};
     modal(d.id ? 'Edit item' : 'Add item', `${field('Name', 'name', p.name, 'required')}<div class="grid" style="margin-top:14px">${pick('Income account', 'accountId', acctOpts(p.accountId, 'income'))}${money('Usual price', 'rate', p.rate)}</div>
-      ${d.id ? `<label class="check"><input type="checkbox" name="archived" ${p.archived ? 'checked' : ''}><span>Hide from new sales</span></label>` : ''}`, 'Save', f => {
+      ${d.id ? `<label class="check"><input type="checkbox" name="archived" ${p.archived ? 'checked' : ''}><span>Hide from new sales</span></label>` : ''}`, 'Save', async f => {
         const item = { id: d.id || C.uid(), name: f.get('name').trim(), accountId: f.get('accountId'), rate: readMoney(f.get('rate'), 'Price'), archived: !!f.get('archived') };
         if (!item.name) throw new Error('Enter a name.');
-        commit(s => { const i = s.products.findIndex(x => x.id === item.id); if (i < 0) s.products.push(item); else s.products[i] = item; }); saved('Item saved');
+        await commit(s => { const i = s.products.findIndex(x => x.id === item.id); C.mustMatch(s.products[i], d.id ? p : null); if (i < 0) s.products.push(item); else s.products[i] = item; }); saved('Item saved');
       });
   },
   account: d => {
     const a = acct(d.id);
     modal(a ? 'Edit account' : 'Add account', `<div class="grid">${field('Name', 'name', a?.name, 'required')}${a ? '' : pick('Type', 'type', ['cash', 'income', 'cogs', 'expense'].map(t => opt(t, C.TYPES[t])).join(''))}</div>
-      ${a && !a.system ? `<label class="check"><input type="checkbox" name="archived" ${a.archived ? 'checked' : ''}><span>Hide from new entries</span></label>` : ''}`, 'Save', f => {
+      ${a && !a.system ? `<label class="check"><input type="checkbox" name="archived" ${a.archived ? 'checked' : ''}><span>Hide from new entries</span></label>` : ''}`, 'Save', async f => {
         const name = f.get('name').trim(), type = a?.type || f.get('type');
         if (!name) throw new Error('Enter a name.');
         if (S.accounts.some(x => x.id !== a?.id && x.type === type && x.name.toLowerCase() === name.toLowerCase())) throw new Error('An account with this name already exists.');
         if (f.get('archived') && type === 'cash' && ofType('cash').filter(x => x.id !== a.id).length === 0) throw new Error('Keep at least one cash account.');
-        commit(s => { if (a) Object.assign(C.account(s, a.id), { name, archived: !!f.get('archived') }); else s.accounts.push({ id: C.uid(), name, type, system: false }); }); saved('Account saved');
+        await commit(s => { if (a) Object.assign(C.account(s, a.id), { name, archived: !!f.get('archived') }); else s.accounts.push({ id: C.uid(), name, type, system: false }); }); saved('Account saved');
       });
   },
 };
 main.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
-  try { ACTIONS[b.dataset.act](b.dataset); } catch (err) { toast(err.message); }
+  Promise.resolve().then(() => ACTIONS[b.dataset.act](b.dataset)).catch(err => { if (!/popup-closed|cancelled-popup/.test(err.code)) toast(err.message); });
 });
 main.addEventListener('change', e => {
   const k = e.target.name?.match(/^r-(\w+)$/)?.[1];
@@ -508,45 +525,56 @@ main.addEventListener('input', e => {
   for (const tr of $$('tbody tr', main)) tr.hidden = !tr.textContent.toLowerCase().includes(q);
 });
 
-// ---------- Lock ----------
-// The code decrypts starter.enc. Books already in this browser are only hidden by the lock, not encrypted.
-const FLAG = 'bwizybites.unlocked';
-const isOpen = () => !!localStorage.getItem(KEY) && !!(sessionStorage.getItem(FLAG) || localStorage.getItem(FLAG));
-function lockScreen() {
+// ---------- Signing in and first use ----------
+async function setUp(old) {
+  toast('Setting up your books');
+  const first = await DB.starter().catch(() => null);
+  const data = old || first || C.newState();
+  if (first) data.nextNumber = Math.max(data.nextNumber, first.nextNumber);
+  C.checkBackup(data);
+  await commit(s => {
+    if (s.sales.length + s.imports.length + s.transfers.length + s.expenses.length) throw new Error('The books were already set up on another device.');
+    Object.assign(s, data);
+  });
+  if (old) retireOld();
+  status = 'ready'; render(); toast('Your books are ready');
+}
+function gate() {
+  const old = status === 'empty' && oldBooks();
+  const [title, body] = {
+    loading: ['Opening your books', info.offline ? '<p>Connect to the internet to open the books for the first time on this device.</p>' : '<p>One moment.</p>'],
+    'signed-out': ['Open your books', '<p>Sign in with a Google account that has been given access.</p><button class="primary" data-act="sign-in">Sign in with Google</button>'],
+    denied: ['No access', `<p>${esc(info.email)} cannot open these books. Ask the owner to add it, or use another account.</p><button class="primary" data-act="leave">Use another account</button>`],
+    error: ['Something went wrong', `<p>${esc(info.message)}</p><button class="primary" data-act="reload">Try again</button>`],
+    empty: ['Set up the shared books', old
+      ? `<p>This device has ${old.sales.length} sales, ${old.expenses.length} expenses and ${old.transfers.length} money movements. Move them to the database so every device sees them.</p><button class="primary" data-act="use-old">Use the books on this device</button>`
+      : '<p>If you already entered sales or balances on another device, sign in there first. Otherwise start here with your 2026 QuickBooks totals.</p><button class="primary" data-act="use-starter">Start the books</button>'],
+  }[status];
   $('#nav').hidden = true; document.body.classList.add('locked');
-  main.innerHTML = `<form class="lock"><img src="logo.jpg" alt="Bwizy Bites"><h1>Open your books</h1>
-    <input type="text" name="user" value="Bwizy Bites" autocomplete="username" hidden>
-    ${field('Access code', 'code', '', 'type="password" autocomplete="current-password" required')}
-    <label class="check"><input type="checkbox" name="stay"><span>Stay unlocked on this device</span></label>
-    <p class="err" role="alert"></p><button class="primary">Unlock</button></form>`;
-  const form = $('form', main), err = $('.err', form), btn = $('button', form);
-  form.onsubmit = async e => {
-    e.preventDefault();
-    err.textContent = ''; btn.disabled = true; btn.textContent = 'Checking';
-    try {
-      const res = await fetch('starter.enc').catch(() => null);
-      if (!res?.ok) throw new Error('Could not load the books. Check your internet connection.');
-      const text = await unlock(new Uint8Array(await res.arrayBuffer()), form.elements.code.value).catch(() => { throw new Error('That code is not right.'); });
-      if (!localStorage.getItem(KEY)) store(C.checkBackup(JSON.parse(text)));
-      (form.elements.stay.checked ? localStorage : sessionStorage).setItem(FLAG, '1');
-      $('#nav').hidden = false; document.body.classList.remove('locked');
-      render();
-    } catch (x) { err.textContent = x.message; btn.disabled = false; btn.textContent = 'Unlock'; }
-  };
+  main.innerHTML = `<div class="lock"><img src="logo.jpg" alt="Bwizy Bites"><h1>${title}</h1>${body}</div>`;
 }
 
 // ---------- Router ----------
 const ROUTES = { '': home, sales, sale: saleForm, edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings };
 const SECTION = { sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
 function render() {
-  if (!isOpen()) return lockScreen();
+  if (status !== 'ready') return gate();
+  $('#nav').hidden = false; document.body.classList.remove('locked');
   const [page = '', a] = location.hash.replace(/^#\/?/, '').split('/');
   const current = '#/' + (SECTION[page] || page);
   $('#nav').innerHTML = `<img src="logo.jpg" alt="Bwizy Bites">` + NAV.map(([h, n]) => `<a href="${h}" ${h === current ? 'aria-current="page"' : ''}>${n}</a>`).join('');
-  main.innerHTML = broken && page !== 'settings' ? `<p class="note"><b>Your saved books could not be read.</b> Go to <a href="#/settings">Settings</a> and restore your latest backup.</p>` : (Object.hasOwn(ROUTES, page) ? ROUTES[page] : missing)(a);
+  main.innerHTML = (info.offline ? '<p class="note noprint">You are offline. You can look at the books, but saving needs the internet.</p>' : '') + (Object.hasOwn(ROUTES, page) ? ROUTES[page] : missing)(a);
   const d = page === 'doc' && S.sales.find(x => x.id === a);
   document.title = d ? `Bwizy Bites ${d.type} ${d.number}` : 'Bwizy Bites Books';
 }
 addEventListener('hashchange', () => { if (dialog.open) dialog.close(); render(); scrollTo(0, 0); });
 render();
+DB.start((next, data = {}) => {
+  const wasOffline = info.offline, before = status;
+  status = next; info = data;
+  if (data.state) S = data.state;
+  if (next !== 'ready' || before !== 'ready') return render();
+  // Show other people's changes, but never wipe a form someone is filling in.
+  if ((data.changed || !!wasOffline !== !!data.offline) && !$('form', main) && !dialog.open) render();
+});
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');

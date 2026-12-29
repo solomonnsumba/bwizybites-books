@@ -103,3 +103,4 @@ body.locked{display:block;background:var(--lav);padding:0}
 .lock img{width:210px;display:block;margin:0 auto 8px}
 .lock h1{text-align:center;margin-bottom:22px}.lock button{width:100%}
 button:disabled{opacity:.6;cursor:wait}
+.lock p{text-align:center;margin:0 auto 20px}
