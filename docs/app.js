@@ -474,7 +474,7 @@ function personPage(id) {
   return head(c.name, `<button data-act="contact" data-kind="${esc(c.kind)}" data-id="${esc(c.id)}">Edit details</button>${c.archived ? `<button data-act="restore-person" data-id="${esc(c.id)}">Restore</button>` : `<button class="danger" data-act="delete-person" data-id="${esc(c.id)}">Delete</button>`}`) +
     (c.archived ? '<p class="note">Deleted. This person no longer shows in your lists or birthday reminders. Their past records are kept.</p>' : '') +
     `<p>${[c.phone, c.email, c.address?.replace(/\n/g, ', '), c.birthday && `Birthday ${dayMonth(c.birthday)}`, c.anniversary && `Anniversary ${dayMonth(c.anniversary)}`].filter(Boolean).map(esc).join('<br>') || '<span class="mute">No contact details yet.</span>'}</p>` +
-    (sold.length || c.kind === 'customer' ? `<div class="cash">${tile('Paid you', ush(C.sum(live, C.paid)))}${tile('Owes you', ush(C.sum(live, C.saleBalance)))}${tile('Sales', live.length)}${live.length ? tile('Last sale', day(live[0].date)) : ''}</div>
+    (sold.length || c.kind === 'customer' ? `<div class="cash">${tile('Paid you', '<small>Ush</small> ' + num(C.sum(live, C.paid)))}${tile('Owes you', '<small>Ush</small> ' + num(C.sum(live, C.saleBalance)))}${tile('Sales', live.length)}${live.length ? tile('Last sale', day(live[0].date)) : ''}</div>
       <h2>Sales</h2>${sold.length ? salesTable(sold) : '<p class="mute">No sales yet.</p>'}` : '') +
     (quoted.length ? `<h2>Quotations</h2>${quoteTable(quoted)}` : '') +
     (bought.length || c.kind === 'supplier' ? `<h2>Bought from them</h2>${bought.length ? `<p>${ush(C.sum(bought.filter(e => !e.void), C.paid))} in ${bought.filter(e => !e.void).length} purchases</p>${expenseTable(bought)}` : '<p class="mute">Nothing recorded yet.</p>'}` : '');
