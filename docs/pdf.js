@@ -78,19 +78,19 @@ export async function salePdf(d, { business, customer, methods }) {
     y += 5;
   }
 
-  const deposit = C.sum(d.payments.filter(p => p.note === 'Deposit'), p => p.amount), rest = C.paid(d) - deposit;
   const sums = [];
   if (d.discount || d.shipping) sums.push(['Subtotal', C.subtotal(d)]);
   if (d.discount) sums.push(['Discount', -d.discount]);
   if (d.shipping) sums.push(['Delivery', d.shipping]);
   sums.push(['Total', C.saleTotal(d)]);
-  if (deposit) sums.push(['Deposit', deposit]);
-  if (rest) sums.push([inv ? 'Payment' : 'Amount received', rest]);
-  room(sums.length * 7 + 26);
+  if (!inv) sums.push(['Amount received', C.paid(d)]);
+  else for (const p of C.paymentList(d)) sums.push([p.label + (p.date ? `, ${day(p.date)}` : ''), p.amount]);
+  room(Math.min(sums.length, 12) * 7 + 26);
   y += 2;
-  for (const [k, v] of sums) { put(k, 110, y, { color: MUTE }); put(num(v), COLS.amount, y, { align: 'right' }); y += 7; }
+  for (const [k, v] of sums) { room(7); put(k, 110, y, { color: MUTE }); put(num(v), COLS.amount, y, { align: 'right' }); y += 7; }
   pdf.setDrawColor('#999999').setLineDashPattern([1, 1], 0).line(108, y - 3, RIGHT, y - 3).setLineDashPattern([], 0);
   y += 5;
+  room(20);
   const due = C.saleBalance(d);
   put('Balance due', 110, y, { size: 14, style: 'bold' }); put('Ush ' + num(due), COLS.amount, y, { size: 14, style: 'bold', align: 'right' });
   y += 10;

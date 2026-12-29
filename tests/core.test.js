@@ -130,3 +130,18 @@ test('database records round-trip and only real changes are written', () => {
   assert.throws(() => c.mustMatch({ a: 1 }, { a: 2 }), /Someone else/);
   c.mustMatch({ a: 1, b: 2 }, { b: 2, a: 1, z: undefined });
 });
+
+test('payments are named deposit, installment, final or full', () => {
+  const s = setup();
+  const d = c.saveSale(s, invoice({ payments: [pay(30000, '2027-01-10')] }));
+  const names = () => c.paymentList(s.sales[0]).map(p => p.label);
+  assert.deepEqual(names(), ['Deposit']);
+  c.addPayment(s, 'sales', d.id, { amount: 20000, date: '2027-01-15', accountId: 'cash' });
+  assert.deepEqual(names(), ['Deposit', 'Installment 2']);
+  c.addPayment(s, 'sales', d.id, { amount: 50000, date: '2027-01-20', accountId: 'cash' });
+  assert.deepEqual(names(), ['Deposit', 'Installment 2', 'Final payment']);
+  assert.equal(c.saleStatus(s.sales[0], '2027-01-21'), 'Paid');
+  const f = c.saveSale(s, invoice({ payments: [pay(100000, '2027-01-10')] }));
+  assert.equal(c.paymentList(f)[0].label, 'Full payment');
+  balanced(s);
+});

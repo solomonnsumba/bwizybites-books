@@ -73,6 +73,15 @@ export const paid = d => sum(d.payments, p => p.amount);
 export const saleBalance = d => (d.void ? 0 : saleTotal(d) - paid(d));
 export const expenseBalance = e => (e.void ? 0 : expenseTotal(e) - paid(e));
 
+// Payments in date order, each with a name for the customer. Worked out from the payments
+// themselves, so the names stay right when one is removed or the invoice total changes.
+export function paymentList(d) {
+  const list = [...d.payments].sort((a, b) => a.date.localeCompare(b.date));
+  const settled = saleTotal(d) === paid(d);
+  return list.map((p, i) => ({ ...p, label:
+    settled && i === list.length - 1 ? (i ? 'Final payment' : 'Full payment') : i ? `Installment ${i + 1}` : 'Deposit' }));
+}
+
 export function saleStatus(d, today) {
   if (d.void) return 'Void';
   const b = saleBalance(d);

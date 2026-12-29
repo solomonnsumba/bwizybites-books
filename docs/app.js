@@ -155,7 +155,7 @@ function home() {
 
 const salesTable = list => `<div class="scroll"><table><thead><tr><th>No.</th><th>Customer</th><th class="opt">Date</th><th class="opt">Type</th><th>Status</th><th class="n">Total</th></tr></thead><tbody>
   ${list.map(d => `<tr class="${d.void ? 'void' : ''}"><td><a href="#/doc/${esc(d.id)}">${esc(d.number)}</a></td><td>${esc(contact(d.customerId)?.name)}</td><td class="opt">${day(d.date)}</td><td class="opt">${d.type === 'invoice' ? 'Invoice' : 'Receipt'}</td>
-  <td><span class="tag ${C.saleStatus(d, today())}">${C.saleStatus(d, today())}</span></td><td class="n">${num(C.saleTotal(d))}</td></tr>`).join('')}</tbody></table></div>`;
+  <td><span class="tag ${C.saleStatus(d, today())}">${C.saleStatus(d, today())}</span></td><td class="n">${num(C.saleTotal(d))}${C.paid(d) && C.saleBalance(d) > 0 ? `<div class="small mute">owes ${num(C.saleBalance(d))}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
 
 const search = `<label class="noprint" style="max-width:360px;margin-bottom:12px">Search<input type="search" id="search" autocomplete="off"></label>`;
 const emptyBox = (text, link, label) => `<div class="empty"><p>${text}</p><a class="btn primary" href="${link}">${label}</a></div>`;
@@ -188,7 +188,8 @@ function saleForm(kind, id) {
     <div class="lines">${(d?.items || [{}]).map(saleLine).join('')}</div><button type="button" data-add>Add item</button>
     <div class="sums">${money('Discount', 'discount', d?.discount)}${money('Delivery charge', 'shipping', d?.shipping)}
       <div class="total"><span>Total</span><span id="total"></span></div>
-      ${inv && !d ? money('Deposit received', 'deposit') + pick('Deposit paid into', 'accountId', acctOpts('', 'cash')) : ''}</div>
+      ${inv && !d ? pick('Payment now', 'payNow', opt('none', 'No payment yet') + opt('deposit', 'Deposit') + opt('full', 'Full payment'))
+        + `<div id="dep" hidden>${money('Deposit amount', 'deposit')}</div><div id="into" hidden>${pick('Paid into', 'accountId', acctOpts('', 'cash'))}</div>` : ''}</div>
     <label>Note on the ${type}<textarea name="notes" rows="2">${esc(d?.notes)}</textarea></label>
     ${historicalBox(d?.historical, 'sale')}<p class="err" role="alert"></p>
     <div class="row"><button class="primary">Save ${type}</button><a class="btn x" href="${d ? '#/doc/' + esc(d.id) : '#/sales'}">Cancel</a></div></form>`;
@@ -221,6 +222,9 @@ function wireSale(type, d) {
     recalc();
   });
   wireLines(form, saleLine, recalc); recalc();
+  f('payNow')?.addEventListener('change', () => {
+    $('#dep').hidden = f('payNow').value !== 'deposit'; $('#into').hidden = f('payNow').value === 'none';
+  });
   onForm(form, async fd => {
     const items = $$('.line', form).map(r => {
       const sel = $('[name=product]', r), p = S.products.find(x => x.id === sel.value);
@@ -232,8 +236,9 @@ function wireSale(type, d) {
       historical: !!fd.get('historical'), payments: d?.payments || [] };
     if (type === 'receipt') doc.payments = [{ accountId: fd.get('accountId') }];
     else if (!d) {
-      const dep = readMoney(fd.get('deposit'), 'Deposit');
-      if (dep) doc.payments = [{ id: C.uid(), date: doc.date, accountId: fd.get('accountId'), amount: dep, note: 'Deposit' }];
+      const now = fd.get('payNow'), dep = now === 'deposit' ? readMoney(fd.get('deposit'), 'Deposit') : now === 'full' ? C.saleTotal(doc) : 0;
+      if (now === 'deposit' && !dep) throw new Error('Enter the deposit amount.');
+      if (dep) doc.payments = [{ id: C.uid(), date: doc.date, accountId: fd.get('accountId'), amount: dep, note: now === 'full' ? 'Payment' : 'Deposit' }];
     }
     const out = await commit(s => { C.mustMatch(s.sales.find(x => x.id === d?.id), d); return C.saveSale(s, doc); });
     toast(`Saved ${type} ${out.number}`); go('#/doc/' + out.id);
@@ -260,7 +265,6 @@ function docPage(id) {
   const c = contact(d.customerId) || {}, b = S.business, inv = d.type === 'invoice', bal = C.saleBalance(d);
   const who = `<b>${esc(c.name)}</b><div class="pre">${esc(c.address)}</div>`;
   const methods = [...new Set(d.payments.map(p => acct(p.accountId)?.name))].join(', ');
-  const deposit = C.sum(d.payments.filter(p => p.note === 'Deposit'), p => p.amount), rest = C.paid(d) - deposit;
   const r = (k, v) => `<tr><td class="k">${k}</td><td class="n">${num(v)}</td></tr>`;
   return `<div class="head noprint"><a href="#/sales">Back to sales</a><div class="row">
       ${!d.void && bal > 0 ? `<button class="primary" data-act="pay-sale" data-id="${esc(d.id)}">Record payment</button>` : ''}
@@ -274,13 +278,13 @@ function docPage(id) {
     <table><thead><tr><th>Item</th><th>Description</th><th class="n">Qty</th><th class="n">Rate</th><th class="n">Amount</th></tr></thead><tbody>
       ${d.items.map(l => `<tr><td>${esc(l.service)}</td><td>${esc(l.description)}</td><td class="n">${esc(l.qty)}</td><td class="n">${num(l.rate)}</td><td class="n">${num(C.lineAmount(l))}</td></tr>`).join('')}</tbody></table>
     <table class="sum"><tbody>${d.discount || d.shipping ? r('Subtotal', C.subtotal(d)) : ''}${d.discount ? r('Discount', -d.discount) : ''}${d.shipping ? r('Delivery', d.shipping) : ''}
-      ${r('Total', C.saleTotal(d))}${deposit ? r('Deposit', deposit) : ''}${rest ? r(inv ? 'Payment' : 'Amount received', rest) : ''}
+      ${r('Total', C.saleTotal(d))}${inv ? C.paymentList(d).map(p => r(p.label + (p.date ? `, ${day(p.date)}` : ''), p.amount)).join('') : r('Amount received', C.paid(d))}
       <tr class="due"><td>Balance due</td><td class="n">${ush(bal)}</td></tr></tbody></table>
     ${d.void ? '<div class="stamp v">VOID</div>' : bal === 0 ? '<div class="stamp">PAID</div>' : ''}
     ${d.notes ? `<p class="pre">${esc(d.notes)}</p>` : ''}${b.footer ? `<p class="small mute pre">${esc(b.footer)}</p>` : ''}</article>
     ${inv && d.payments.length && !d.historical ? `<div class="noprint"><h2>Payments</h2>${paymentsTable('sales', d)}</div>` : ''}`;
 }
-const paymentsTable = (kind, d) => `<table><tbody>${d.payments.map(p => `<tr><td>${day(p.date)}</td><td>${esc(p.note)}</td><td>${esc(acct(p.accountId)?.name)}</td><td class="n">${num(p.amount)}</td>
+const paymentsTable = (kind, d) => `<table><tbody>${(kind === 'sales' ? C.paymentList(d) : d.payments).map(p => `<tr><td>${day(p.date)}</td><td>${esc(p.label || p.note)}</td><td>${esc(acct(p.accountId)?.name)}</td><td class="n">${num(p.amount)}</td>
   <td class="n">${d.void ? '' : `<button class="link" data-act="unpay" data-kind="${kind}" data-id="${esc(d.id)}" data-pay="${esc(p.id)}">Remove</button>`}</td></tr>`).join('')}</tbody></table>`;
 
 function expenses() {
@@ -455,10 +459,19 @@ const confirmVoid = (kind, id, label) => modal(`Void ${label}?`, '<p>It stays on
   await commit(s => { s[kind].find(x => x.id === id).void = true; }); saved('Voided');
 }, 'danger');
 function payDialog(kind, id) {
-  const d = S[kind].find(x => x.id === id), owing = kind === 'sales' ? C.saleBalance(d) : C.expenseBalance(d);
-  modal(kind === 'sales' ? `Payment for invoice ${d.number}` : 'Pay supplier', `<p>Still owing: <b>${ush(owing)}</b></p><div class="grid">${money('Amount', 'amount', owing)}${field('Date', 'date', today(), 'type="date" required')}${pick(kind === 'sales' ? 'Paid into' : 'Paid from', 'accountId', acctOpts('', 'cash'))}</div>`, 'Save payment', async f => {
-    await commit(s => C.addPayment(s, kind, id, { amount: readMoney(f.get('amount')), date: f.get('date'), accountId: f.get('accountId') })); saved('Payment saved');
+  const d = S[kind].find(x => x.id === id), sale = kind === 'sales', owing = sale ? C.saleBalance(d) : C.expenseBalance(d), before = C.paid(d);
+  const part = !sale ? 'Part payment' : before ? 'Another installment' : 'Deposit (first installment)';
+  modal(sale ? `Payment for invoice ${d.number}` : 'Pay supplier', `<table><tbody><tr><td>Total</td><td class="n">${ush(owing + before)}</td></tr><tr><td>Paid so far</td><td class="n">${ush(before)}</td></tr><tr><td><b>Still owing</b></td><td class="n"><b>${ush(owing)}</b></td></tr></tbody></table>
+    <div class="grid" style="margin-top:16px">${pick('This payment is', 'part', opt('', `${before ? 'Final' : 'Full'} payment, ${ush(owing)}`) + opt('1', part))}<div id="part" hidden>${money('Amount', 'amount')}</div></div>
+    <div class="grid">${pick(sale ? 'Paid into' : 'Paid from', 'accountId', acctOpts('', 'cash'))}${field('Date', 'date', today(), 'type="date" required')}</div>`, 'Save payment', async f => {
+    const amount = f.get('part') ? readMoney(f.get('amount')) : owing;
+    if (!amount) throw new Error('Enter the amount.');
+    if (amount > owing) throw new Error(`Only ${ush(owing)} is still owing.`);
+    await commit(s => C.addPayment(s, kind, id, { amount, date: f.get('date'), accountId: f.get('accountId') }));
+    saved(amount === owing ? 'Fully paid' : `Payment saved. Still owing ${ush(owing - amount)}`);
   });
+  const sel = $('[name=part]', dialog);
+  sel.onchange = () => { $('#part').hidden = !sel.value; if (sel.value) $('[name=amount]', dialog).focus(); };
 }
 const ACTIONS = {
   print: () => print(),
