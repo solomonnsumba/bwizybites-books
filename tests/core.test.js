@@ -256,3 +256,21 @@ test('deleting a person removes them, or only hides them when they have records'
   assert.throws(() => c.deletePerson(s, 'zz'), /already deleted/);
   assert.ok(c.checkBackup(JSON.parse(JSON.stringify(s))));
 });
+
+test('the budget follows expected sales for costs of sales and the average for other expenses', () => {
+  const s = setup();
+  for (const [m, sold, flour, power] of [['01', 1000000, 300000, 50000], ['02', 500000, 150000, 0]]) {
+    c.saveSale(s, invoice({ type: 'receipt', date: `2027-${m}-05`, items: [item(sold)], payments: [{ accountId: 'momo' }] }));
+    c.saveExpense(s, { date: `2027-${m}-06`, supplierId: 'su', payments: [], lines: [{ accountId: 'ingredients', description: m === '01' ? 'Flour' : ' flour ', amount: flour }, ...(power ? [{ accountId: 'electricity', description: '', amount: power }] : [])] });
+  }
+  const x = c.spending(s, '2027-01-01', '2027-12-31', '2027-02-10', 2000000);
+  assert.deepEqual([x.months.length, x.sales], [2, 1500000]);
+  const { budget, average, highest, per, amount, each } = x.cogs[0];
+  assert.deepEqual([budget, average, highest, per, amount, each], [600000, 225000, 300000, 30000, 450000, [300000, 150000]]);
+  assert.equal(x.expenses[0].budget, 25000);
+  assert.equal(c.spending(s, '2027-01-01', '2027-02-28', '2027-06-01').expected, 750000);
+  const p = c.purchases(s, 'ingredients', '2027-01-01', '2027-12-31');
+  assert.deepEqual(p.items, [{ name: 'Flour', count: 2, amount: 450000, last: '2027-02-06' }]);
+  assert.equal(p.suppliers[0].name, 'Shop');
+  assert.equal(c.spending(setup(), '2027-01-01', '2027-02-28', '2027-06-01').cogs.length, 0);
+});

@@ -600,3 +600,42 @@ export function deletePerson(s, id) {
   if (hasRecords(s, id)) c.archived = true;
   else s.contacts = s.contacts.filter(x => x !== c);
 }
+
+// Spending by category, with a budget for one month at the sales you expect.
+// Costs of sales follow what you sell. Other expenses follow their monthly average.
+export function spending(s, from, to, today, expected) {
+  const entries = journal(s, 'accrual'), all = profitAndLoss(s, from, to, 'accrual', entries), first = firstDate(s);
+  const start = first > from ? first : from, end = to < monthEnd(today.slice(0, 7)) ? to : monthEnd(today.slice(0, 7));
+  const months = periods(start, end, 'month').map(m => ({ ...m, pl: profitAndLoss(s, m.from, m.to, 'accrual', entries) }));
+  const n = months.length || 1, sales = all.income.total, up = x => Math.ceil(x / 1000 - 1e-9) * 1000;
+  expected ??= Math.max(0, up(sales / n));
+  const section = key => all[key].rows.map(r => {
+    const each = months.map(m => m.pl[key].rows.find(x => x.id === r.id)?.amount || 0), average = r.amount / n;
+    const share = sales > 0 ? r.amount / sales : 0;
+    return { ...r, each, average: Math.round(average), highest: Math.max(0, ...each), per: Math.round(share * 100000),
+      budget: Math.max(0, up(key === 'cogs' && share ? share * expected : average)) };
+  }).sort((a, b) => b.amount - a.amount);
+  return { months, sales, expected, cogs: section('cogs'), expenses: section('expenses'), excluded: all.excluded };
+}
+
+// The purchases behind one category, grouped by the item name typed on each line and by supplier.
+export function purchases(s, accountId, from, to) {
+  const list = [], items = new Map(), suppliers = new Map();
+  const add = (map, key, name, l, date) => {
+    const x = map.get(key) || { name, count: 0, amount: 0, last: '' };
+    x.count++; x.amount += l.amount; if (date > x.last) x.last = date;
+    map.set(key, x);
+  };
+  for (const e of s.expenses) {
+    if (e.void || e.date < from || e.date > to) continue;
+    for (const l of e.lines) {
+      if (l.accountId !== accountId) continue;
+      const item = (l.description || '').trim().replace(/\s+/g, ' '), supplier = s.contacts.find(c => c.id === e.supplierId)?.name || 'No supplier';
+      list.push({ id: e.id, date: e.date, item, supplier, amount: l.amount });
+      add(items, item.toLowerCase(), item || 'No item name', l, e.date);
+      add(suppliers, e.supplierId || '', supplier, l, e.date);
+    }
+  }
+  const sorted = m => [...m.values()].sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));
+  return { list: list.sort((a, b) => b.date.localeCompare(a.date)), items: sorted(items), suppliers: sorted(suppliers) };
+}

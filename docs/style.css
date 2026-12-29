@@ -56,6 +56,7 @@ td{border-bottom:1px solid var(--rule)}
 .sums .total{display:flex;justify-content:space-between;font-size:22px;font-weight:700;color:var(--deep);border-top:2px solid var(--lav);padding-top:10px}
 .err{color:var(--red);font-weight:600;min-height:24px}
 .report{max-width:760px}
+.bars{max-width:760px}.bars td:first-child{width:90px;white-space:nowrap}.bars td:last-child{width:110px}.bars span{display:block;height:16px;border-radius:4px;background:var(--blue)}
 .report .sec td{font-weight:700;background:var(--pale);color:var(--deep);border:0}
 .report .tot td{font-weight:700;border-bottom:2px solid var(--lav)}
 .report .net td{font-weight:700;font-size:20px;background:var(--lav);color:var(--deep);border:0}

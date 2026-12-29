@@ -388,11 +388,11 @@ const expenseTable = list => `<div class="scroll"><table><thead><tr><th>Date</th
       <td class="opt">${C.expenseBalance(e) > 0 ? `<span class="tag Unpaid">Owed ${num(C.expenseBalance(e))}</span>` : esc([...new Set(e.payments.map(p => acct(p.accountId)?.name))].join(', '))}</td><td class="n">${num(C.expenseTotal(e))}</td></tr>`).join('')}</tbody></table></div>`;
 function expenses() {
   const list = [...S.expenses].sort((a, b) => b.date.localeCompare(a.date));
-  return head('Expenses', `<a class="btn primary" href="#/expense">New expense</a>`) + (list.length ? search + expenseTable(list)
+  return head('Expenses', `<a class="btn primary" href="#/expense">New expense</a><button data-act="budget">Spending and budget</button>`) + (list.length ? search + expenseTable(list)
     : emptyBox('Record what you spend. Ingredients and packaging count as cost of sales. Electricity and similar costs count as expenses.', '#/expense', 'New expense'));
 }
 const expenseLine = (l = {}) => `<div class="line e">${pick('Category', 'accountId', `<option value="">Choose</option><optgroup label="Cost of sales">${acctOptsIf(l.accountId, 'cogs')}</optgroup><optgroup label="Expenses">${acctOptsIf(l.accountId, 'expense')}</optgroup>`)}
-  ${field('Description', 'description', l.description)}${money('Amount', 'amount', l.amount)}<button type="button" class="x" data-remove aria-label="Remove line">×</button></div>`;
+  ${field('What you bought', 'description', l.description, 'list="bought" placeholder="For example flour" autocomplete="off"')}${money('Amount', 'amount', l.amount)}<button type="button" class="x" data-remove aria-label="Remove line">×</button></div>`;
 const acctOptsIf = (sel, type) => acctOpts(acct(sel)?.type === type ? sel : '', type);
 function expenseForm(id) {
   const e = id ? S.expenses.find(x => x.id === id) : null;
@@ -406,7 +406,7 @@ function expenseForm(id) {
     ${pick('Supplier', 'supplierId', `<option value="">None</option>${opts(people('supplier', e?.supplierId), e?.supplierId)}<option value="+">+ New supplier</option>`)}
     ${single ? pick('Paid from', 'payFrom', unknownOpt(e) + acctOpts(e?.payments[0].accountId, 'cash') + '<option value="">Not paid yet</option>') : ''}
     ${field("Supplier's receipt no.", 'ref', e?.ref)}</div>
-    <div class="lines">${(e?.lines || [{}]).map(expenseLine).join('')}</div><button type="button" data-add>Add line</button>
+    <div class="lines">${(e?.lines || [{}]).map(expenseLine).join('')}</div><datalist id="bought">${[...new Set(S.expenses.filter(x => !x.historical).flatMap(x => x.lines.map(l => l.description)).filter(Boolean))].sort().map(n => `<option value="${esc(n)}">`).join('')}</datalist><button type="button" data-add>Add line</button>
     <div class="sums"><div class="total"><span>Total</span><span id="total"></span></div></div>
     ${historicalBox(e?.historical, 'expense')}<p class="err" role="alert"></p>
     <div class="row"><button class="primary">Save expense</button><a class="btn x" href="#/expenses">Cancel</a></div></fieldset></form>
@@ -482,12 +482,19 @@ function personPage(id) {
 
 // ---------- Reports ----------
 const R = { kind: 'pl', basis: 'cash', cols: 'total', from: today().slice(0, 4) + '-01-01', to: today().slice(0, 4) + '-12-31' };
+const KINDS = { pl: 'Profit and loss', budget: 'Spending and budget', sales: 'Sales by customer', expenses: 'Spending by supplier', bs: 'Balance sheet' };
+// Whole months only, because the current month is not finished.
+function lastMonths(n) {
+  const end = C.addDays(today().slice(0, 8) + '01', -1), k = +end.slice(0, 4) * 12 + +end.slice(5, 7) - n;
+  return [`Last ${n} months`, `${Math.floor(k / 12)}-${two(k % 12 + 1)}-01`, end];
+}
+const showBudget = () => { R.kind = 'budget'; R.cols = 'total'; [, R.from, R.to] = lastMonths(6); };
 const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const colLabel = l => (l.length === 7 ? `${MONTH[+l.slice(5) - 1]} ${l.slice(0, 4)}` : l);
 function presets() {
   const t = today(), y = +t.slice(0, 4), first = C.firstDate(S) || t, start = Math.min(+first.slice(0, 4), y);
   const lastMonth = C.addDays(t.slice(0, 8) + '01', -1).slice(0, 7), year = n => [String(n), `${n}-01-01`, `${n}-12-31`];
-  return [['This month', t.slice(0, 8) + '01', C.monthEnd(t.slice(0, 7))], ['Last month', lastMonth + '-01', C.monthEnd(lastMonth)],
+  return [['This month', t.slice(0, 8) + '01', C.monthEnd(t.slice(0, 7))], ['Last month', lastMonth + '-01', C.monthEnd(lastMonth)], lastMonths(6), lastMonths(12),
     ...Array.from({ length: Math.min(y - start + 1, 12) }, (_, i) => year(y - i)), ['All dates', first.slice(0, 8) + '01', `${y}-12-31`]];
 }
 // Rows are [style, name, values], with one value for each column.
@@ -504,28 +511,54 @@ function reportRows() {
       rows: [...sec('Income', join('income'), 'Total income'), ...sec('Cost of sales', join('cogs'), 'Total cost of sales'), ['tot', 'Gross profit', line(p => p.gross)],
         ...sec('Expenses', join('expenses'), 'Total expenses'), ['net', 'Net profit', line(p => p.net)]] };
   }
+  if (R.kind === 'budget') {
+    const x = C.spending(S, R.from, R.to, today(), R.expect), by = R.cols === 'total' ? null : C.profitAndLossBy(S, R.from, R.to, R.cols, 'accrual');
+    const cells = (row, key) => by ? [...by.parts.map(p => p[key].rows.find(y => y.id === row.id)?.amount || 0), row.amount] : [row.budget, row.average, row.highest, row.per, row.amount];
+    const total = rows => rows.reduce((t, r) => t.map((v, i) => v + r[2][i]), cells({}, 'cogs').map(() => 0)).map((v, i) => (!by && i === 2 ? '' : v));
+    const part = (title, key, label) => { const rows = x[key].map(y => ['', y.name, cells(y, key), '#/spend/' + y.id]); return [rows, rows.length ? [['sec', title, []], ...rows, ['tot', label, total(rows)]] : []]; };
+    const [a, cogs] = part('Cost of sales', 'cogs', 'Total cost of sales'), [b, other] = part('Expenses', 'expenses', 'Total expenses');
+    return { columns: by ? [...by.cols.map(c => colLabel(c.label)), 'Total'] : ['Budget for a month', 'Average a month', 'Highest month', 'Per 100,000 sold', 'Total spent'], excluded: x.excluded,
+      rows: [...cogs, ...other, ['net', 'Total spending', total([...a, ...b])]], plan: x };
+  }
   if (R.kind === 'sales' || R.kind === 'expenses') {
     const list = C.byContact(S, R.kind, R.from, R.to);
-    return { columns: [R.kind === 'sales' ? 'Sales' : 'Purchases', R.kind === 'sales' ? 'Received' : 'Paid'], excluded: [], rows: [...list.map(x => ['', x.name, [x.count, x.amount], x.id]), ['net', 'Total', [C.sum(list, x => x.count), C.sum(list, x => x.amount)]]] };
+    return { columns: [R.kind === 'sales' ? 'Sales' : 'Purchases', R.kind === 'sales' ? 'Received' : 'Paid'], excluded: [], rows: [...list.map(x => ['', x.name, [x.count, x.amount], '#/person/' + x.id]), ['net', 'Total', [C.sum(list, x => x.count), C.sum(list, x => x.amount)]]] };
   }
   const b = C.balanceSheet(S, R.to), x = (rows, total) => ({ rows, total });
   return { columns: [], excluded: [], rows: [...sec('What the business has', x(b.assets, b.totalAssets), 'Total assets'), ...sec('What it owes', x(b.liabilities, b.totalLiabilities), 'Total liabilities'),
     ...sec("Owner's share", x(b.equity, b.totalEquity), 'Total equity'), ['net', 'Liabilities plus equity', [b.totalLiabilities + b.totalEquity]]] };
 }
+const budgetHelp = x => `<p>Sales in this period were ${ush(x.sales)}, about ${ush(Math.round(x.sales / (x.months.length || 1)))} a month over ${x.months.length} month${x.months.length === 1 ? '' : 's'}.
+  <span class="noprint">Cost of sales grows when you sell more, so its budget follows the sales you expect. Other expenses use their monthly average. Some come only now and then, so keep what you do not spend in quiet months for the big ones. Budgets are rounded up to the next 1,000. Click a name to see its months, items and suppliers.</span></p>`;
+function spendPage(id) {
+  const a = acct(id);
+  if (!a || !['cogs', 'expense'].includes(a.type)) return missing();
+  if (!C.isDate(R.from) || !C.isDate(R.to) || R.from > R.to) showBudget();
+  R.kind = 'budget';
+  const x = C.spending(S, R.from, R.to, today(), R.expect), row = [...x.cogs, ...x.expenses].find(r => r.id === id), p = C.purchases(S, id, R.from, R.to);
+  const table = (col, list) => `<table><thead><tr><th>${col}</th><th class="n">Times</th><th class="n opt">Average each time</th><th class="opt">Last bought</th><th class="n">Total</th></tr></thead><tbody>${list.map(y => `<tr><td>${esc(y.name)}</td><td class="n">${y.count}</td><td class="n opt">${num(Math.round(y.amount / y.count))}</td><td class="opt">${day(y.last)}</td><td class="n">${num(y.amount)}</td></tr>`).join('')}</tbody></table>`;
+  const tile = (k, v) => `<div>${k}<b><small>Ush</small> ${num(v)}</b></div>`, listed = C.sum(p.list, y => y.amount), named = p.items.some(y => y.name !== 'No item name');
+  return `<div class="noprint"><a href="#/reports">Back to spending and budget</a></div>` + head(a.name) + `<p class="mute">${day(R.from)} to ${day(R.to)}${row && a.type === 'cogs' ? `. The budget is for sales of ${ush(x.expected)} a month` : ''}.</p>` +
+    (row ? `<div class="cash">${tile('Budget for a month', row.budget)}${tile('Average a month', row.average)}${tile('Highest month', row.highest)}${tile('Total spent', row.amount)}</div>
+      <h2>Month by month</h2><table class="bars"><tbody>${x.months.map((m, i) => `<tr><td>${colLabel(m.label)}</td><td><span style="width:${row.highest ? Math.max(0, row.each[i]) / row.highest * 100 : 0}%"></span></td><td class="n">${row.each[i] ? num(row.each[i]) : '-'}</td></tr>`).join('')}</tbody></table>` : '<p>Nothing was spent on this in these dates.</p>') +
+    (row && listed !== row.amount ? `<p class="note" style="margin-top:16px">The purchases below add up to ${ush(listed)}, not ${ush(row.amount)}. The QuickBooks file does not split its mixed purchases into categories, so those cannot be listed here. The monthly amounts above are complete.</p>` : '') +
+    `<h2>Items</h2>${named ? table('Item', p.items) : '<p class="mute">No item names yet. When you record an expense, type what you bought, for example flour, and use one line for each item. Each item then shows here with its own total.</p>'}` +
+    (p.list.length ? `<h2>Suppliers</h2>${table('Supplier', p.suppliers)}<h2>Purchases</h2><table><thead><tr><th>Date</th><th>Item</th><th class="opt">Supplier</th><th class="n">Amount</th></tr></thead><tbody>${p.list.map(y => `<tr><td><a href="#/expense/${esc(y.id)}">${day(y.date)}</a></td><td>${esc(y.item)}</td><td class="opt">${esc(y.supplier)}</td><td class="n">${num(y.amount)}</td></tr>`).join('')}</tbody></table>` : '');
+}
 function reports() {
   const pl = R.kind === 'pl', ranged = R.kind !== 'bs', valid = C.isDate(R.to) && (!ranged || (C.isDate(R.from) && R.from <= R.to && +R.to.slice(0, 4) - +R.from.slice(0, 4) < 20));
-  const { rows, excluded, columns } = valid ? reportRows() : { rows: [], excluded: [], columns: [] }, table = columns.length > 0, wide = pl && table;
-  const title = { pl: 'profit and loss', bs: 'balance sheet', sales: 'sales by customer', expenses: 'spending by supplier' }[R.kind];
+  const { rows, excluded, columns, plan } = valid ? reportRows() : { rows: [], excluded: [], columns: [] }, budget = R.kind === 'budget', table = columns.length > 0, wide = (pl || budget) && table;
+  const title = KINDS[R.kind].toLowerCase();
   return head('Reports', `<button data-act="print">Print or save PDF</button><button data-act="report-csv">Download CSV</button>`) +
-    `<div class="noprint"><div class="grid">${pick('Report', 'r-kind', opt('pl', 'Profit and loss', R.kind) + opt('sales', 'Sales by customer', R.kind) + opt('expenses', 'Spending by supplier', R.kind) + opt('bs', 'Balance sheet', R.kind))}
-      ${pl ? pick('Show', 'r-cols', opt('total', 'One total', R.cols) + opt('month', 'Month by month', R.cols) + opt('year', 'Year by year', R.cols))
-        + pick('Counting', 'r-basis', opt('cash', 'Cash basis, when money moves', R.basis) + opt('accrual', 'Accrual, when invoiced or billed', R.basis)) : ''}${ranged ? field('From', 'r-from', R.from, 'type="date"') : ''}
+    `<div class="noprint"><div class="grid">${pick('Report', 'r-kind', Object.entries(KINDS).map(([k, n]) => opt(k, n, R.kind)).join(''))}
+      ${pl || budget ? pick('Show', 'r-cols', opt('total', budget ? 'Averages and budget' : 'One total', R.cols) + opt('month', 'Month by month', R.cols) + opt('year', 'Year by year', R.cols)) : ''}${budget && R.cols === 'total' ? money('Expected monthly sales', 'r-expect', plan ? num(plan.expected) : '') : ''}
+        ${pl ? pick('Counting', 'r-basis', opt('cash', 'Cash basis, when money moves', R.basis) + opt('accrual', 'Accrual, when invoiced or billed', R.basis)) : ''}${ranged ? field('From', 'r-from', R.from, 'type="date"') : ''}
       ${field(ranged ? 'To' : 'As of', 'r-to', R.to, 'type="date"')}</div>
       ${ranged ? `<div class="row" style="margin-bottom:18px">${presets().map(([n, f, t]) => `<button data-act="preset" data-from="${f}" data-to="${t}" ${f === R.from && t === R.to ? 'aria-pressed="true"' : ''}>${n}</button>`).join('')}</div>` : ''}</div>
     ${excluded.map(e => `<p class="note">The QuickBooks figures for ${day(e.from)} to ${day(e.to)} are one block, so they cannot be split and are left out here. Choose dates that include all of it.</p>`).join('')}
-    ${valid ? `<div class="report${wide ? ' wide' : ''}"><h2>${esc(S.business.name)}: ${title}</h2><p class="mute">${ranged ? `${day(R.from)} to ${day(R.to)}${pl ? `, ${R.basis} basis` : ', money that moved in this period'}` : `As of ${day(R.to)}`}. Amounts in Ush.</p>
-    <div class="scroll" tabindex="0" role="region" aria-label="Report"><table>${table ? `<thead><tr><th></th>${columns.map(c => `<th class="n">${c}</th>`).join('')}</tr></thead>` : ''}<tbody>${rows.map(([c, n, vs, id]) =>
-      `<tr class="${c}"><td>${id ? `<a href="#/person/${esc(id)}">${esc(n)}</a>` : esc(n)}</td>${vs.length ? vs.map(v => `<td class="n${v < 0 ? ' neg' : ''}">${wide && !v ? '-' : num(v)}</td>`).join('') : `<td colspan="${columns.length || 1}"></td>`}</tr>`).join('')}</tbody></table></div></div>`
+    ${valid ? `<div class="report${wide ? ' wide' : ''}"><h2>${esc(S.business.name)}: ${title}</h2><p class="mute">${ranged ? `${day(R.from)} to ${day(R.to)}${pl ? `, ${R.basis} basis` : budget ? ', counted when bought' : ', money that moved in this period'}` : `As of ${day(R.to)}`}. Amounts in Ush.</p>
+    ${plan && R.cols === 'total' ? budgetHelp(plan) : ''}<div class="scroll" tabindex="0" role="region" aria-label="Report"><table>${table ? `<thead><tr><th></th>${columns.map(c => `<th class="n">${c}</th>`).join('')}</tr></thead>` : ''}<tbody>${rows.map(([c, n, vs, id]) =>
+      `<tr class="${c}"><td>${id ? `<a href="${esc(id)}">${esc(n)}</a>` : esc(n)}</td>${vs.length ? vs.map(v => `<td class="n${v < 0 ? ' neg' : ''}">${v === '' ? '' : wide && !v ? '-' : num(v)}</td>`).join('') : `<td colspan="${columns.length || 1}"></td>`}</tr>`).join('')}</tbody></table></div></div>`
       : '<p class="err">Choose a From date that is before the To date, and no more than 20 years.</p>'}`;
 }
 
@@ -685,10 +718,11 @@ const ACTIONS = {
       openChat(c.phone, text);
     });
   },
+  budget: () => { showBudget(); go('#/reports'); },
   preset: d => { R.from = d.from; R.to = d.to; render(); },
   'report-csv': () => {
     const x = reportRows(), q = v => `"${String(v ?? '').replace(/^([=+\-@])(?!\d)/, "'$1").replace(/"/g, '""')}"`;
-    download(`BwizyBites-${{ pl: 'profit-and-loss', bs: 'balance-sheet', sales: 'sales-by-customer', expenses: 'spending-by-supplier' }[R.kind]}-${R.to}.csv`, '\uFEFF' + [...(x.columns.length ? [['', '', x.columns]] : []), ...x.rows].map(([, n, vs]) => [n, ...vs].map(q).join(',')).join('\r\n'), 'text/csv');
+    download(`BwizyBites-${KINDS[R.kind].toLowerCase().replaceAll(' ', '-')}-${R.to}.csv`, '\uFEFF' + [...(x.columns.length ? [['', '', x.columns]] : []), ...x.rows].map(([, n, vs]) => [n, ...vs].map(q).join(',')).join('\r\n'), 'text/csv');
   },
   product: d => {
     const p = S.products.find(x => x.id === d.id) || {};
@@ -718,7 +752,12 @@ main.addEventListener('click', e => {
 });
 main.addEventListener('change', e => {
   const k = e.target.name?.match(/^r-(\w+)$/)?.[1];
-  if (k) { R[k] = e.target.value; render(); }
+  if (!k) return;
+  if (k === 'expect') {
+    try { R.expect = readMoney(e.target.value, 'Sales') || undefined; } catch (x) { toast(x.message); }
+  } else if (k === 'kind' && e.target.value === 'budget') showBudget();
+  else R[k] = e.target.value;
+  render();
 });
 main.addEventListener('input', e => {
   if (e.target.id !== 'search') return;
@@ -756,8 +795,8 @@ function gate() {
 }
 
 // ---------- Router ----------
-const ROUTES = { '': home, sales, quotes, sale: (kind, quoteId) => saleForm(kind, null, quoteId), edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings, reminders: remindersPage, person: personPage };
-const SECTION = { reminders: '', person: 'people', quotes: 'sales', sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
+const ROUTES = { '': home, sales, quotes, sale: (kind, quoteId) => saleForm(kind, null, quoteId), edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings, reminders: remindersPage, person: personPage, spend: spendPage };
+const SECTION = { reminders: '', person: 'people', spend: 'reports', quotes: 'sales', sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
 function render() {
   if (status !== 'ready') return gate();
   $('#nav').hidden = false; document.body.classList.remove('locked');
