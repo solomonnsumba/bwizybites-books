@@ -253,7 +253,7 @@ function docPage(id) {
       <button data-act="print">Print or save PDF</button><button data-act="whatsapp" data-id="${esc(d.id)}">WhatsApp</button>
       ${d.void ? '' : `<a class="btn" href="#/edit/${esc(d.id)}">Edit</a><button class="danger" data-act="void-sale" data-id="${esc(d.id)}">Void</button>`}</div></div>
     ${d.historical ? '<p class="note noprint">Record only. This sale is already counted in the QuickBooks totals.</p>' : ''}
-    <article class="doc"><div class="top"><div><b style="font-size:19px">${esc(b.name)}</b><div class="pre small">${esc([b.address, b.phone, b.email].filter(Boolean).join('\n'))}</div></div><img src="logo.jpg" alt="Bwizy Bites logo"></div>
+    <article class="doc"><div class="top"><div><b style="font-size:19px">${esc(b.name)}</b><div class="pre small">${esc([b.address, b.phone, b.email].filter(Boolean).join('\n'))}</div></div><img src="logo-round.png" alt="Bwizy Bites logo"></div>
     <h1>${inv ? 'Invoice' : 'Sales receipt'}</h1>
     <div class="meta"><div><div class="k">Bill to</div>${who}</div><div><div class="k">Ship to</div>${who}</div>
       <dl><dt>${inv ? 'Invoice' : 'Receipt'} no.</dt><dd>${esc(d.number)}</dd><dt>Date</dt><dd>${day(d.date)}</dd>${d.shipDate ? `<dt>Ship date</dt><dd>${day(d.shipDate)}</dd>` : ''}${d.due ? `<dt>Due date</dt><dd>${day(d.due)}</dd>` : ''}${methods ? `<dt>Payment method</dt><dd>${esc(methods)}</dd>` : ''}</dl></div>

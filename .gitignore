@@ -6,5 +6,6 @@ private/
 !docs/manifest.webmanifest
 !package.json
 *.jpg
+*.jpeg
 !docs/logo.jpg
 .DS_Store
