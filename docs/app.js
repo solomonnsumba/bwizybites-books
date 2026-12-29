@@ -96,18 +96,36 @@ const dayMonth = md => (C.isMonthDay(md) ? `${+md.slice(3)} ${MONTHS[+md.slice(0
 const dayMonthField = (label, name, v = '') => `<fieldset class="dm"><legend>${label}</legend>
   <select name="${name}-d" aria-label="${label}, day">${opt('', 'Day', '')}${Array.from({ length: 31 }, (_, i) => opt(two(i + 1), i + 1, v.slice(3))).join('')}</select>
   <select name="${name}-m" aria-label="${label}, month">${opt('', 'Month', '')}${MONTHS.map((m, i) => opt(two(i + 1), m, v.slice(0, 2))).join('')}</select></fieldset>`;
+const dateFields = c => `<div class="grid">${dayMonthField('Birthday', 'birthday', c.birthday)}${dayMonthField('Wedding anniversary', 'anniversary', c.anniversary)}</div>`;
+function readDates(f, item) {
+  for (const k of ['birthday', 'anniversary']) {
+    const d = f.get(k + '-d'), m = f.get(k + '-m');
+    if (d || m) { if (!C.isMonthDay(`${m}-${d}`)) throw new Error(`Choose a real day and month for the ${k}.`); item[k] = `${m}-${d}`; } else delete item[k];
+  }
+}
+// Adds or changes the dates of one customer. Dates already saved are filled in when the customer is chosen.
+function celebrationDialog() {
+  modal('Add a celebration', `${pick('Customer', 'who', `<option value="">Choose</option><option value="+">+ New customer</option>${opts(people('customer'))}`, 'required')}<div id="dates" style="margin-top:14px">${dateFields({})}</div>`, 'Save', async f => {
+    const c = contact(f.get('who')), item = { ...c };
+    readDates(f, item);
+    if (!item.birthday && !item.anniversary && !c.birthday && !c.anniversary) throw new Error('Choose a birthday or a wedding anniversary.');
+    await commit(s => { const i = s.contacts.findIndex(x => x.id === c.id); C.mustMatch(s.contacts[i], c); s.contacts[i] = item; });
+    saved('Saved');
+  });
+  $('[name=who]', dialog).onchange = e => {
+    if (e.target.value === '+') { dialog.close(); contactDialog('customer', null, () => saved('Saved')); return; }
+    $('#dates', dialog).innerHTML = dateFields(contact(e.target.value) || {});
+  };
+}
 function contactDialog(kind, id, done) {
   const c = contact(id) || { kind };
   modal(`${id ? 'Edit' : 'New'} ${kind}`,
     `${field('Name', 'name', c.name, 'required maxlength="120"')}<div class="grid" style="margin-top:14px">${field('Phone', 'phone', c.phone, 'type="tel"')}${field('Email', 'email', c.email, 'type="email"')}</div>
-     ${kind === 'customer' ? `<div class="grid">${dayMonthField('Birthday', 'birthday', c.birthday)}${dayMonthField('Wedding anniversary', 'anniversary', c.anniversary)}</div>` : ''}
+     ${kind === 'customer' ? dateFields(c) : ''}
      <label>Address<textarea name="address" rows="2">${esc(c.address)}</textarea></label>`, 'Save', async f => {
       const item = { ...c, id: id || C.uid(), kind, ...Object.fromEntries(['name', 'phone', 'email', 'address'].map(k => [k, f.get(k).trim()])) };
       if (!item.name) throw new Error('Enter a name.');
-      if (kind === 'customer') for (const k of ['birthday', 'anniversary']) {
-        const d = f.get(k + '-d'), m = f.get(k + '-m');
-        if (d || m) { if (!C.isMonthDay(`${m}-${d}`)) throw new Error(`Choose a real day and month for the ${k}.`); item[k] = `${m}-${d}`; } else delete item[k];
-      }
+      if (kind === 'customer') readDates(f, item);
       await commit(s => { const i = s.contacts.findIndex(x => x.id === item.id); C.mustMatch(s.contacts[i], id ? c : null); if (i < 0) s.contacts.push(item); else s.contacts[i] = item; });
       done(item);
     });
@@ -177,11 +195,11 @@ const reminderList = list => `<ul class="reminders">${list.map(x => { const r = 
   <button data-act="hide" data-key="${esc(x.key)}">${r.done || 'Later'}</button></div></li>`; }).join('')}</ul>`;
 function remindersPage() {
   const t = today(), list = C.reminders(S, t, ahead()), all = C.celebrations(S, t);
-  return head('Reminders') + (list.length ? reminderList(list) : '<p class="mute">Nothing needs attention right now.</p>') +
+  return head('Reminders', '<button class="primary" data-act="celebration">Add celebration</button>') + (list.length ? reminderList(list) : '<p class="mute">Nothing needs attention right now.</p>') +
     `<p class="small mute">Celebrations show ${ahead()} days ahead. You can change this in <a href="#/settings">Settings</a>. Done hides a celebration until next year. Later hides a reminder for three days. Both apply for everyone.</p>
     <h2>All birthdays and anniversaries</h2>${all.length ? `${search}<table><thead><tr><th>Date</th><th>Customer</th><th>Occasion</th><th class="opt">Phone</th></tr></thead><tbody>${all.map(x => { const c = contact(x.contactId); return `<tr><td>${dayMonth(c[x.kind])}</td>
       <td><button class="link" data-act="contact" data-kind="customer" data-id="${esc(c.id)}">${esc(c.name)}</button></td><td>${x.kind === 'birthday' ? 'Birthday' : 'Anniversary'}</td><td class="opt">${esc(c.phone)}</td></tr>`; }).join('')}</tbody></table>`
-      : '<p class="mute">Add a birthday or wedding anniversary to a customer under People.</p>'}`;
+      : '<p class="mute">No dates yet. Use Add celebration to save the first one.</p>'}`;
 }
 
 function home() {
@@ -621,6 +639,7 @@ const ACTIONS = {
   'use-starter': async () => setUp(null),
   'save-old': () => { download('BwizyBites-old-books-from-this-device.json', JSON.stringify(oldBooks(), null, 1), 'application/json'); retireOld(); render(); },
   transfer: d => transferDialog(d.id), opening: () => transferDialog(null, true),
+  celebration: celebrationDialog,
   contact: d => contactDialog(d.kind, d.id, () => saved('Saved')),
   'pay-sale': d => payDialog('sales', d.id), 'pay-expense': d => payDialog('expenses', d.id),
   decline: async d => {
