@@ -506,6 +506,7 @@ const ACTIONS = {
   }, 'danger'),
   whatsapp: async d => {
     const x = S.sales.find(y => y.id === d.id), c = contact(x.customerId), bal = C.saleBalance(x), pdf = preparePdf(x);
+    if (!pdf.file) toast('Making the PDF. This takes longer the first time.');
     const file = pdf.file || await pdf.work;
     const mobile = /Android|iPhone|iPad/i.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
     if (mobile && navigator.canShare?.({ files: [file] })) {
