@@ -1,5 +1,6 @@
 import * as C from './core.js';
 import * as DB from './cloud.js';
+import { salePdf } from './pdf.js';
 
 const $ = (q, el = document) => el.querySelector(q);
 const $$ = (q, el = document) => [...el.querySelectorAll(q)];
@@ -240,9 +241,22 @@ function wireSale(type, d) {
 }
 
 const missing = () => head('Not found') + '<p>This record does not exist, or it was voided. <a href="#/">Go home</a></p>';
+// Phones only allow sharing straight after a tap, so the PDF is made while the page is open.
+let ready = {};
+function preparePdf(d) {
+  const customer = contact(d.customerId) || {}, methods = [...new Set(d.payments.map(p => acct(p.accountId)?.name))].join(', ');
+  const key = C.canon([d, customer, methods, S.business]);
+  if (ready.key !== key) {
+    const mine = ready = { key, file: null };
+    mine.work = salePdf(d, { business: S.business, customer, methods }).then(f => (mine.file = f));
+    mine.work.catch(() => { if (ready === mine) ready = {}; });
+  }
+  return ready;
+}
 function docPage(id) {
   const d = S.sales.find(x => x.id === id);
   if (!d) return missing();
+  preparePdf(d);
   const c = contact(d.customerId) || {}, b = S.business, inv = d.type === 'invoice', bal = C.saleBalance(d);
   const who = `<b>${esc(c.name)}</b><div class="pre">${esc(c.address)}</div>`;
   const methods = [...new Set(d.payments.map(p => acct(p.accountId)?.name))].join(', ');
@@ -250,7 +264,7 @@ function docPage(id) {
   const r = (k, v) => `<tr><td class="k">${k}</td><td class="n">${num(v)}</td></tr>`;
   return `<div class="head noprint"><a href="#/sales">Back to sales</a><div class="row">
       ${!d.void && bal > 0 ? `<button class="primary" data-act="pay-sale" data-id="${esc(d.id)}">Record payment</button>` : ''}
-      <button data-act="print">Print or save PDF</button><button data-act="whatsapp" data-id="${esc(d.id)}">WhatsApp</button>
+      <button data-act="print">Print or save PDF</button><button data-act="whatsapp" data-id="${esc(d.id)}">WhatsApp PDF</button>
       ${d.void ? '' : `<a class="btn" href="#/edit/${esc(d.id)}">Edit</a><button class="danger" data-act="void-sale" data-id="${esc(d.id)}">Void</button>`}</div></div>
     ${d.historical ? '<p class="note noprint">Record only. This sale is already counted in the QuickBooks totals.</p>' : ''}
     <article class="doc"><div class="top"><div><b style="font-size:19px">${esc(b.name)}</b><div class="pre small">${esc([b.address, b.phone, b.email].filter(Boolean).join('\n'))}</div></div><img src="logo-round.png" alt="Bwizy Bites logo"></div>
@@ -477,12 +491,25 @@ const ACTIONS = {
   'remove-import': d => modal('Remove these QuickBooks totals?', '<p>They will no longer show in your reports. You can import the CSV again.</p>', 'Remove', async () => {
     await commit(s => { s.imports = s.imports.filter(m => m.id !== d.id); }); saved('Import removed');
   }, 'danger'),
-  whatsapp: d => {
-    const x = S.sales.find(y => y.id === d.id), c = contact(x.customerId), bal = C.saleBalance(x);
-    const text = `Hello ${c.name}, ${S.business.name} ${x.type} ${x.number}, ${day(x.date)}\n${x.items.map(l => `${l.qty} x ${l.service}${l.description ? ' (' + l.description + ')' : ''}: ${ush(C.lineAmount(l))}`).join('\n')}\nTotal: ${ush(C.saleTotal(x))}\n${x.void ? 'VOID' : bal ? 'Balance due: ' + ush(bal) : 'Paid in full. Thank you!'}`;
+  whatsapp: async d => {
+    const x = S.sales.find(y => y.id === d.id), c = contact(x.customerId), bal = C.saleBalance(x), pdf = preparePdf(x);
+    const file = pdf.file || await pdf.work;
+    const mobile = /Android|iPhone|iPad/i.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+    if (mobile && navigator.canShare?.({ files: [file] })) {
+      // The file goes alone: WhatsApp on iPhone can drop the file when text is sent with it.
+      return navigator.share({ files: [file] }).catch(e => {
+        if (e.name === 'NotAllowedError') toast('The PDF is ready. Tap WhatsApp PDF again.');
+        else if (e.name !== 'AbortError') throw e;
+      });
+    }
+    // Computers: a web page cannot attach a file to a WhatsApp chat, so save it and open the chat.
+    download(file.name, file, 'application/pdf');
     let phone = (c.phone || '').replace(/\D/g, '');
     if (/^0\d{9}$/.test(phone)) phone = '256' + phone.slice(1);
-    open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+    const text = `Hello ${c.name}, here is your ${x.type} ${x.number} from ${S.business.name}. ${x.void ? 'It has been cancelled.' : bal ? 'Balance due: ' + ush(bal) + '.' : 'Paid in full. Thank you!'}`;
+    modal('Send the PDF on WhatsApp', `<p><b>${esc(file.name)}</b> is saved in your downloads.</p><p>Open the chat, then drag the file into it, or use the attach button.</p>`, 'Open WhatsApp', () => {
+      open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+    });
   },
   preset: d => { R.from = d.from; R.to = d.to; render(); },
   'report-csv': () => {

@@ -19,6 +19,7 @@ Sign-in works only on the live address, because localhost is not an authorised d
 - `docs/core.js`: accounting engine
 - `docs/cloud.js`: database and sign-in
 - `docs/app.js`: interface
-- `docs/vendor/`: Firebase web SDK 13.5.1, unchanged except for local import paths
+- `docs/pdf.js`: the PDF that is shared on WhatsApp
+- `docs/vendor/`: Firebase web SDK 13.5.1 (only its import paths changed), jsPDF 4.2.1, and a subset of Noto Sans (SIL Open Font License)
 
 Every save is a transaction that raises `records/meta.rev` by one. This keeps invoice numbers unique and stops devices overwriting each other. The rules enforce it. `firestore.rules` is not deployed by a push: publish changes in the Firebase console under Firestore > Rules.
