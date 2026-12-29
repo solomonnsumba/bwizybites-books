@@ -9,3 +9,5 @@ private/
 *.jpeg
 !docs/logo.jpg
 .DS_Store
+*.xls
+*.xlsx
