@@ -47,7 +47,8 @@ const acctOpts = (sel, ...types) => {
 };
 // Records brought in from QuickBooks do not say which account was used.
 const UNKNOWN = '?', unknownOpt = d => d?.historical && d.payments[0] && !d.payments[0].accountId ? opt(UNKNOWN, 'Not known', UNKNOWN) : '';
-const people = kind => S.contacts.filter(c => c.kind === kind).sort((a, b) => a.name.localeCompare(b.name));
+// Someone deleted stays selectable on records that already use them.
+const people = (kind, sel) => S.contacts.filter(c => c.kind === kind && (!c.archived || c.id === sel)).sort((a, b) => a.name.localeCompare(b.name));
 const field = (label, name, value = '', attrs = '') => `<label>${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const money = (label, name, value = '', attrs = '') => field(label, name, value || '', `inputmode="numeric" autocomplete="off" ${attrs}`);
 const pick = (label, name, options, attrs = '') => `<label>${label}<select name="${name}" ${attrs}>${options}</select></label>`;
@@ -266,7 +267,7 @@ function saleForm(kind, id, quoteId) {
   const date = d?.date || today();
   queueMicrotask(() => wireSale(type, d, q));
   return head(`${d ? 'Edit' : 'New'} ${type} ${d ? C.saleNumber(d) : ''}`) + (q ? `<p class="note">From quotation ${esc(C.saleNumber(q))}. Check the details, then add a deposit if one was paid.</p>` : '') + `<form autocomplete="off">
-    <div class="grid">${pick('Customer', 'customerId', `<option value="">Choose</option>${opts(people('customer'), from?.customerId)}<option value="+">+ New customer</option>`)}
+    <div class="grid">${pick('Customer', 'customerId', `<option value="">Choose</option>${opts(people('customer', from?.customerId), from?.customerId)}<option value="+">+ New customer</option>`)}
     ${field('Date', 'date', date, 'type="date" required')}${field('Delivery date', 'shipDate', from ? from.shipDate : quote ? '' : date, 'type="date"')}
     ${quote ? field('Valid until', 'due', d ? d.due : C.addDays(date, 14), 'type="date"') : inv ? field('Payment due', 'due', d ? d.due : C.addDays(date, 30), 'type="date"') : pick('Paid into', 'accountId', unknownOpt(d) + acctOpts(d?.payments[0].accountId, 'cash'))}</div>
     <div class="lines">${(from?.items || [{}]).map(saleLine).join('')}</div><button type="button" data-add>Add item</button>
@@ -402,7 +403,7 @@ function expenseForm(id) {
   return head(e ? 'Expense' : 'New expense', e && !e.void ? `${owing > 0 ? `<button class="primary" data-act="pay-expense" data-id="${esc(e.id)}">Pay supplier</button>` : ''}<button class="danger" data-act="void-expense" data-id="${esc(e.id)}">Void</button>` : '') +
     (e?.void ? '<p class="note">This expense is void and is not counted.</p>' : '') +
     `<form autocomplete="off"><fieldset ${e?.void ? 'disabled' : ''} style="border:0;padding:0;margin:0"><div class="grid">${field('Date', 'date', e?.date || today(), 'type="date" required')}
-    ${pick('Supplier', 'supplierId', `<option value="">None</option>${opts(people('supplier'), e?.supplierId)}<option value="+">+ New supplier</option>`)}
+    ${pick('Supplier', 'supplierId', `<option value="">None</option>${opts(people('supplier', e?.supplierId), e?.supplierId)}<option value="+">+ New supplier</option>`)}
     ${single ? pick('Paid from', 'payFrom', unknownOpt(e) + acctOpts(e?.payments[0].accountId, 'cash') + '<option value="">Not paid yet</option>') : ''}
     ${field("Supplier's receipt no.", 'ref', e?.ref)}</div>
     <div class="lines">${(e?.lines || [{}]).map(expenseLine).join('')}</div><button type="button" data-add>Add line</button>
@@ -451,7 +452,7 @@ function transferDialog(id, opening) {
 }
 
 function peoplePage() {
-  const owe = {};
+  const owe = {}, gone = S.contacts.filter(c => c.archived).sort((a, b) => a.name.localeCompare(b.name));
   for (const d of S.sales) owe[d.customerId] = (owe[d.customerId] || 0) + C.saleBalance(d);
   for (const e of S.expenses) if (e.supplierId) owe[e.supplierId] = (owe[e.supplierId] || 0) + C.expenseBalance(e);
   const table = (kind, col) => {
@@ -461,7 +462,7 @@ function peoplePage() {
       : `<p class="mute">No ${kind}s yet.</p>`;
   };
   return head('People', `<button class="primary" data-act="contact" data-kind="customer">New customer</button><button data-act="contact" data-kind="supplier">New supplier</button>`) +
-    `${S.contacts.length ? search : ''}<h2>Customers</h2>${table('customer', 'Owes you')}<h2>Suppliers</h2>${table('supplier', 'You owe')}`;
+    `${S.contacts.length ? search : ''}<h2>Customers</h2>${table('customer', 'Owes you')}<h2>Suppliers</h2>${table('supplier', 'You owe')}${gone.length ? `<h2>Deleted</h2><p class="mute">These people have past records, so their names are kept here.</p><table><tbody>${gone.map(c => `<tr><td><a href="#/person/${esc(c.id)}">${esc(c.name)}</a></td><td class="n"><button class="link" data-act="restore-person" data-id="${esc(c.id)}">Restore</button></td></tr>`).join('')}</tbody></table>` : ''}`;
 }
 
 function personPage(id) {
@@ -470,7 +471,8 @@ function personPage(id) {
   const sold = S.sales.filter(d => d.customerId === id).sort((a, b) => b.date.localeCompare(a.date) || b.number - a.number), live = sold.filter(d => !d.void);
   const bought = S.expenses.filter(e => e.supplierId === id).sort((a, b) => b.date.localeCompare(a.date)), quoted = S.quotes.filter(q => q.customerId === id);
   const tile = (k, v) => `<div>${k}<b>${v}</b></div>`;
-  return head(c.name, `<button data-act="contact" data-kind="${esc(c.kind)}" data-id="${esc(c.id)}">Edit details</button>`) +
+  return head(c.name, `<button data-act="contact" data-kind="${esc(c.kind)}" data-id="${esc(c.id)}">Edit details</button>${c.archived ? `<button data-act="restore-person" data-id="${esc(c.id)}">Restore</button>` : `<button class="danger" data-act="delete-person" data-id="${esc(c.id)}">Delete</button>`}`) +
+    (c.archived ? '<p class="note">Deleted. This person no longer shows in your lists or birthday reminders. Their past records are kept.</p>' : '') +
     `<p>${[c.phone, c.email, c.address?.replace(/\n/g, ', '), c.birthday && `Birthday ${dayMonth(c.birthday)}`, c.anniversary && `Anniversary ${dayMonth(c.anniversary)}`].filter(Boolean).map(esc).join('<br>') || '<span class="mute">No contact details yet.</span>'}</p>` +
     (sold.length || c.kind === 'customer' ? `<div class="cash">${tile('Paid you', ush(C.sum(live, C.paid)))}${tile('Owes you', ush(C.sum(live, C.saleBalance)))}${tile('Sales', live.length)}${live.length ? tile('Last sale', day(live[0].date)) : ''}</div>
       <h2>Sales</h2>${sold.length ? salesTable(sold) : '<p class="mute">No sales yet.</p>'}` : '') +
@@ -646,6 +648,16 @@ const ACTIONS = {
     const q = await commit(s => { const x = s.quotes.find(y => y.id === d.id); if (C.quoteInvoice(s, x)) throw new Error('This quotation already has an invoice.'); x.declined = !x.declined; return x; });
     saved(q.declined ? 'Marked as declined' : 'Quotation reopened');
   },
+  'delete-person': d => {
+    const c = contact(d.id), kept = C.hasRecords(S, d.id);
+    const owes = C.sum(S.sales.filter(x => x.customerId === d.id), C.saleBalance), owed = C.sum(S.expenses.filter(x => x.supplierId === d.id), C.expenseBalance);
+    modal(`Delete ${c.name}?`, `<p>${kept ? 'They will no longer show in your lists or birthday reminders. Their past sales, quotations and purchases stay in your books, and you can restore them later.' : 'They have no sales, quotations or purchases. Their details will be removed for good.'}</p>
+      ${owes ? `<p class="note">They still owe you ${ush(owes)}. That stays in your books.</p>` : ''}${owed ? `<p class="note">You still owe them ${ush(owed)}. That stays in your books.</p>` : ''}`, 'Delete', async () => {
+      await commit(s => { C.mustMatch(s.contacts.find(x => x.id === d.id), c); C.deletePerson(s, d.id); });
+      toast(`${c.name} deleted`); go('#/people');
+    }, 'danger');
+  },
+  'restore-person': async d => { await commit(s => { delete s.contacts.find(x => x.id === d.id).archived; }); saved('Restored'); },
   'void-sale': d => confirmVoid('sales', d.id, 'number ' + S.sales.find(x => x.id === d.id).number),
   'void-expense': d => confirmVoid('expenses', d.id, 'this expense'),
   unpay: d => modal('Remove this payment?', '<p>The amount will be owing again.</p>', 'Remove', async () => {

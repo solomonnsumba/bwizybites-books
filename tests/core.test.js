@@ -239,3 +239,20 @@ test('imported past sales never count twice, but an old unpaid balance does when
   assert.ok(c.checkBackup(JSON.parse(JSON.stringify(s))));
   balanced(s);
 });
+
+test('deleting a person removes them, or only hides them when they have records', () => {
+  const s = setup(), extra = { id: 'zz', kind: 'customer', name: 'No sales', birthday: '01-02' };
+  s.contacts.push(extra);
+  const d = c.saveSale(s, invoice({}));
+  const who = s.contacts.find(x => x.id === d.customerId);
+  who.birthday = '01-02';
+  const before = JSON.stringify(c.balances(s));
+  c.deletePerson(s, 'zz'); c.deletePerson(s, who.id);
+  assert.ok(!s.contacts.some(x => x.id === 'zz'));
+  assert.equal(s.contacts.find(x => x.id === who.id).archived, true);
+  assert.equal(c.celebrations(s, '2026-12-29').length, 0);
+  assert.equal(JSON.stringify(c.balances(s)), before);
+  c.saveSale(s, d);
+  assert.throws(() => c.deletePerson(s, 'zz'), /already deleted/);
+  assert.ok(c.checkBackup(JSON.parse(JSON.stringify(s))));
+});

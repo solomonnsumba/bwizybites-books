@@ -546,7 +546,7 @@ export function nextDate(monthDay, today) {
   return on(y) >= today ? on(y) : on(y + 1);
 }
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
-export const celebrations = (s, today) => s.contacts.flatMap(c => ['birthday', 'anniversary'].filter(k => isMonthDay(c[k]))
+export const celebrations = (s, today) => s.contacts.filter(c => !c.archived).flatMap(c => ['birthday', 'anniversary'].filter(k => isMonthDay(c[k]))
   .map(kind => ({ kind, contactId: c.id, date: nextDate(c[kind], today) }))).sort((a, b) => a.date.localeCompare(b.date));
 
 // Worked out from the books each time, so a paid invoice or a changed date clears itself.
@@ -590,4 +590,13 @@ export function byContact(s, kind, from, to) {
     rows.set(id, x);
   }
   return [...rows.values()].sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));
+}
+
+export const hasRecords = (s, id) => [...s.sales, ...s.quotes, ...s.expenses].some(d => d.customerId === id || d.supplierId === id);
+// Someone with sales or purchases is only taken off the lists, so old documents keep their name.
+export function deletePerson(s, id) {
+  const c = s.contacts.find(x => x.id === id);
+  need(c, 'This person was already deleted.');
+  if (hasRecords(s, id)) c.archived = true;
+  else s.contacts = s.contacts.filter(x => x !== c);
 }
