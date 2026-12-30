@@ -109,6 +109,11 @@ export async function salePdf(d, { business, customer, methods }) {
     put('Total with the optional items', L + 2, y, { style: 'bold' }); put(num(C.saleTotal(d) + C.optionalTotal(d)), COLS.amount, y, { style: 'bold', align: 'right' });
   }
   y += 12;
+  if (business.payDetails && C.needsPaying(d)) {
+    room(split(business.payDetails, 10, 170).length * 4.8 + 7);
+    y = put('How to pay', L, y, { size: 11, style: 'bold', color: '#0a2a66' }) + 1;
+    y = put(business.payDetails, L, y, { width: 170 }) + 4;
+  }
   // Each paragraph of the note stays together, and a long note carries on over the page.
   for (const [t, o] of [...(d.notes || '').split(/\n\s*\n/).map(t => [t, { width: 170 }]), [business.footer, { width: 170, size: 9, color: MUTE }]]) {
     if (!clean(t)) continue;

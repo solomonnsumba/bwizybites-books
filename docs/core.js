@@ -88,6 +88,8 @@ export function paymentList(d) {
     settled && i === list.length - 1 ? (i ? 'Final payment' : 'Full payment') : i ? `Installment ${i + 1}` : 'Deposit' }));
 }
 
+// Invoices that still have a balance tell the customer how to pay.
+export const needsPaying = d => d.type === 'invoice' && saleBalance(d) > 0;
 export function saleStatus(d, today) {
   if (d.void) return 'Void';
   const b = saleBalance(d);

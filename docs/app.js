@@ -412,6 +412,7 @@ function docPage(id) {
       <tr class="due"><td>${quote ? 'Total' : 'Balance due'}</td><td class="n">${ush(bal)}</td></tr></tbody></table>
     ${extra.length ? `<h3>Optional, not in the total above</h3><table><tbody>${extra.map(row).join('')}<tr><td colspan="4"><b>Total with the optional items</b></td><td class="n"><b>${num(C.saleTotal(d) + C.optionalTotal(d))}</b></td></tr></tbody></table>` : ''}
     ${d.void ? '<div class="stamp v">VOID</div>' : !quote && bal === 0 ? '<div class="stamp">PAID</div>' : ''}
+    ${b.payDetails && C.needsPaying(d) ? `<h3>How to pay</h3><p class="pre">${esc(b.payDetails)}</p>` : ''}
     ${d.notes ? `<p class="pre">${esc(d.notes)}</p>` : ''}${b.footer ? `<p class="small mute pre">${esc(b.footer)}</p>` : ''}</article>
     ${inv && d.payments.length ? `<div class="noprint"><h2>Payments</h2>${paymentsTable('sales', d)}</div>` : ''}`;
 }
@@ -609,7 +610,7 @@ function settings() {
       if (!Number.isSafeInteger(n) || n < 1) throw new Error('The next number must be a whole number.');
       const days = Number(fd.get('remindDays'));
       if (!Number.isInteger(days) || days < 1 || days > 60) throw new Error('Choose between 1 and 60 days ahead.');
-      await commit(s => { s.business.remindDays = days; for (const k of ['name', 'address', 'phone', 'email', 'footer']) s.business[k] = fd.get(k).trim(); if (n !== shownNumber) s.nextNumber = n; });
+      await commit(s => { s.business.remindDays = days; for (const k of ['name', 'address', 'phone', 'email', 'footer', 'payDetails']) s.business[k] = fd.get(k).trim(); if (n !== shownNumber) s.nextNumber = n; });
       saved('Settings saved');
     });
     onForm($('#notes'), async fd => {
@@ -626,7 +627,7 @@ function settings() {
     <div class="row"><label class="btn" for="qb">Choose CSV file</label><input type="file" id="qb" accept=".csv" hidden></div>
     ${S.imports.length ? `<table><tbody><tr><td>QuickBooks figures, ${day(S.imports.map(m => m.from).sort()[0])} to ${day(S.imports.map(m => m.to).sort().at(-1))}${S.imports.length > 1 ? ` (${S.imports.length} periods)` : ''}</td><td class="n"><button class="link" data-act="remove-import">Remove</button></td></tr></tbody></table>` : ''}
     <h2>Business details and numbering</h2><form id="business" autocomplete="off"><div class="grid">${field('Business name', 'name', b.name)}${field('Phone', 'phone', b.phone)}${field('Email', 'email', b.email)}${field('Next invoice or receipt number', 'nextNumber', S.nextNumber, 'inputmode="numeric"')}${field('Remind me of celebrations, days ahead', 'remindDays', ahead(), 'inputmode="numeric"')}</div>
-    <div class="grid"><label>Address<textarea name="address" rows="3">${esc(b.address)}</textarea></label><label>Footer on invoices and receipts<textarea name="footer" rows="3">${esc(b.footer)}</textarea></label></div>
+    <div class="grid"><label>Address<textarea name="address" rows="3">${esc(b.address)}</textarea></label><label>Footer on invoices and receipts<textarea name="footer" rows="3">${esc(b.footer)}</textarea></label><label>How to pay, shown on unpaid invoices<textarea name="payDetails" rows="3">${esc(b.payDetails)}</textarea></label></div>
     <p class="err" role="alert"></p><button class="primary">Save details</button></form>
     <h2>Standard notes on quotations</h2><form id="notes" autocomplete="off"><p>Each new quotation starts with this note, and you can change it there. Write {total} for the total, and {20%} for a share of it.</p>
     <div class="grid"><label>Bakery quotations<textarea name="quoteNote" rows="8">${esc(b.quoteNote)}</textarea></label><label>Service quotations<textarea name="serviceNote" rows="8">${esc(b.serviceNote)}</textarea></label></div>
