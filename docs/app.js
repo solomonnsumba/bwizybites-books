@@ -227,7 +227,7 @@ function home() {
 }
 
 const salesTable = list => `<div class="scroll"><table><thead><tr><th>No.</th><th>Customer</th><th class="opt">Date</th><th class="opt">Type</th><th>Status</th><th class="n">Total</th></tr></thead><tbody>
-  ${list.map(d => `<tr class="${d.void ? 'void' : ''}"><td><a href="#/doc/${esc(d.id)}">${esc(C.saleNumber(d))}</a></td><td>${esc(contact(d.customerId)?.name)}</td><td class="opt">${day(d.date)}</td><td class="opt">${d.type === 'invoice' ? 'Invoice' : 'Receipt'}</td>
+  ${list.map(d => `<tr class="${d.void ? 'void' : ''}"><td class="no"><a href="#/doc/${esc(d.id)}">${esc(C.saleNumber(d))}</a></td><td>${esc(contact(d.customerId)?.name)}</td><td class="opt">${day(d.date)}</td><td class="opt">${d.type === 'invoice' ? 'Invoice' : 'Receipt'}</td>
   <td><span class="tag ${C.saleStatus(d, today())}">${C.saleStatus(d, today())}</span></td><td class="n">${num(C.saleTotal(d))}${C.paid(d) && C.saleBalance(d) > 0 ? `<div class="small mute">owes ${num(C.saleBalance(d))}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
 
 const search = `<label class="noprint" style="max-width:360px;margin-bottom:12px">Search<input type="search" id="search" autocomplete="off"></label>`;
@@ -240,7 +240,7 @@ function sales() {
     (list.length ? search + salesTable(list) : emptyBox('Use a receipt when the customer pays in full now. Use an invoice for a deposit or later payment.', '#/sale/receipt', 'New receipt'));
 }
 const quoteTable = list => `<div class="scroll"><table><thead><tr><th>No.</th><th>Customer</th><th class="opt">Date</th><th class="opt">Valid until</th><th>Status</th><th class="n">Total</th></tr></thead><tbody>
-    ${list.map(q => { const st = C.quoteStatus(S, q, today()); return `<tr><td><a href="#/doc/${esc(q.id)}">${esc(C.saleNumber(q))}</a></td><td>${esc(contact(q.customerId)?.name)}</td><td class="opt">${day(q.date)}</td><td class="opt">${day(q.due)}</td>
+    ${list.map(q => { const st = C.quoteStatus(S, q, today()); return `<tr><td class="no"><a href="#/doc/${esc(q.id)}">${esc(C.saleNumber(q))}</a></td><td>${esc(contact(q.customerId)?.name)}</td><td class="opt">${day(q.date)}</td><td class="opt">${day(q.due)}</td>
       <td><span class="tag ${st}">${st}</span></td><td class="n">${num(C.saleTotal(q))}</td></tr>`; }).join('')}</tbody></table></div>`;
 function quotes() {
   const list = S.quotes.filter(d => !C.isService(d)).sort((a, b) => b.number - a.number);
