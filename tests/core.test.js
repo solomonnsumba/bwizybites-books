@@ -296,3 +296,11 @@ test('services have their own numbers and income, and never touch baking figures
   assert.ok(c.checkBackup(JSON.parse(JSON.stringify(s))));
   balanced(s);
 });
+
+test('standard notes fill in the total and its shares', () => {
+  assert.equal(c.fillNote('For {total}: {20%}, {40%}, {40%}. {later}', 500000), 'For Ush 500,000: Ush 100,000, Ush 200,000, Ush 200,000. {later}');
+  assert.equal(c.fillNote('{33%} {33%} {34%}', 100), 'Ush 33 Ush 33 Ush 34');
+  const parts = c.fillNote('{33.3%} {33.3%} {33.4%}', 100001).match(/[\d,]+/g).map(x => Number(x.replace(',', '')));
+  assert.equal(c.sum(parts, x => x), 100001);
+  assert.equal(c.fillNote(undefined, 5), '');
+});

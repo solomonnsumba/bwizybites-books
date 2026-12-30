@@ -648,3 +648,11 @@ export function purchases(s, accountId, from, to) {
   const sorted = m => [...m.values()].sort((a, b) => b.amount - a.amount || a.name.localeCompare(b.name));
   return { list: list.sort((a, b) => b.date.localeCompare(a.date)), items: sorted(items), suppliers: sorted(suppliers) };
 }
+
+// Fills the amounts into a standard note: {total} is the total and {20%} is that share of it.
+// Shares are rounded as a running total, so a plan that adds up to 100% adds up to the total.
+export function fillNote(text, total) {
+  const money = n => 'Ush ' + n.toLocaleString('en-US'), at = p => Math.round(total * p / 100);
+  let done = 0;
+  return (text || '').replace(/\{total\}|\{(\d+(?:\.\d+)?)%\}/g, (all, p) => (p ? money(at(done += Number(p)) - at(done - Number(p))) : money(total)));
+}

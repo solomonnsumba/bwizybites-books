@@ -259,6 +259,10 @@ function saleLine(l = {}, service = false, quote = false) {
     <output>0</output><button type="button" class="x" data-remove aria-label="Remove line">×</button>
     ${quote ? `<label class="check wide"><input type="checkbox" name="optional" ${l.optional ? 'checked' : ''}><span>Optional: show the price, but leave it out of the total</span></label>` : ''}</div>`;
 }
+// Every new service quotation starts with the items marked for it under Settings.
+const startItems = () => S.products.filter(p => !p.archived && p.onQuote && acct(p.accountId)?.type === 'service')
+  .map(p => ({ service: p.name, accountId: p.accountId, description: p.description || '', qty: 1, rate: p.rate, ...(p.onQuote === 'optional' && { optional: true }) }));
+const standardNote = service => S.business[service ? 'serviceNote' : 'quoteNote'] || '';
 function saleForm(kind, id, quoteId) {
   const isNewService = /^service-/.test(kind || '');
   kind = kind?.replace('service-', '');
@@ -267,6 +271,7 @@ function saleForm(kind, id, quoteId) {
   if ((id && !d) || d?.void || (quoteId && (!q || C.quoteInvoice(S, q))) || (type === 'quotation' && d && C.quoteInvoice(S, d))) return missing();
   const inv = type === 'invoice', quote = type === 'quotation';
   const service = isNewService || C.isService(d || q || {}), home = service ? '#/services' : quote ? '#/quotes' : '#/sales';
+  const start = service && quote && !d ? startItems() : [];
   const from = d || q; // a new invoice can start as a copy of an accepted quotation
   const date = d?.date || today();
   queueMicrotask(() => wireSale(type, d, q, service));
@@ -274,12 +279,13 @@ function saleForm(kind, id, quoteId) {
     <div class="grid">${pick('Customer', 'customerId', `<option value="">Choose</option>${opts(people('customer', from?.customerId), from?.customerId)}<option value="+">+ New customer</option>`)}
     ${field('Date', 'date', date, 'type="date" required')}${service ? '' : field('Delivery date', 'shipDate', from ? from.shipDate : quote ? '' : date, 'type="date"')}
     ${quote ? field('Valid until', 'due', d ? d.due : C.addDays(date, 14), 'type="date"') : inv ? field('Payment due', 'due', d ? d.due : C.addDays(date, 30), 'type="date"') : pick('Paid into', 'accountId', unknownOpt(d) + acctOpts(d?.payments[0].accountId, 'cash'))}</div>
-    <div class="lines">${(from?.items || [{}]).map(l => saleLine(l, service, quote)).join('')}</div><button type="button" data-add>Add item</button>
+    <div class="lines">${(from?.items || (start.length ? start : [{}])).map(l => saleLine(l, service, quote)).join('')}</div><button type="button" data-add>Add item</button>
     <div class="sums">${money('Discount', 'discount', from?.discount)}${service ? '' : money('Delivery charge', 'shipping', from?.shipping)}
       <div class="total"><span>Total</span><span id="total"></span></div>
       ${inv && !d ? pick('Payment now', 'payNow', opt('none', 'No payment yet') + opt('deposit', 'Deposit') + opt('full', 'Full payment'))
         + `<div id="dep" hidden>${money('Deposit amount', 'deposit')}</div><div id="into" hidden>${pick('Paid into', 'accountId', acctOpts('', 'cash'))}</div>` : ''}</div>
-    <label>Note on the ${type}<textarea name="notes" rows="2">${esc(from?.notes)}</textarea></label>
+    <label>Note on the ${type}<textarea name="notes" rows="${quote ? Math.min(22, Math.max(2, (from?.notes || standardNote(service)).split('\n').length + 1)) : 2}">${esc(from?.notes)}</textarea></label>
+    ${quote && standardNote(service) ? '<p class="small mute"><span id="note-help"></span> <button type="button" class="link" id="note-reset">Use the standard note again</button></p>' : ''}
     ${quote || service ? '' : historicalBox(d?.historical, 'sale')}<p class="err" role="alert"></p>
     <div class="row"><button class="primary">Save ${type}</button><a class="btn x" href="${from ? '#/doc/' + esc(from.id) : home}">Cancel</a></div></form>`;
 }
@@ -295,19 +301,35 @@ function wireSale(type, d, q, service) {
   if (!form) return;
   wirePeople(form.elements.customerId, 'customer');
   if (type !== 'quotation' && !service) wireHistorical(form, !d);
-  const f = n => form.elements[n];
+  const f = n => form.elements[n], note = type === 'quotation' ? standardNote(service) : '';
+  let auto = null;
+  if (note) {
+    f('notes').addEventListener('input', () => { auto = false; });
+    $('#note-reset').onclick = () => { auto = true; recalc(); };
+  }
   const recalc = () => {
     let t = 0;
     for (const r of $$('.line', form)) {
       const a = Math.round((Number(val(r, 'qty')) || 0) * quiet(val(r, 'rate')));
       $('output', r).textContent = num(a); if (!$('[name=optional]', r)?.checked) t += a;
     }
-    $('#total').textContent = ush(t - quiet(f('discount').value) + quiet(f('shipping')?.value));
+    t += quiet(f('shipping')?.value) - quiet(f('discount').value);
+    $('#total').textContent = ush(t);
+    if (!note) return;
+    // The amounts follow the total until someone changes the note by hand.
+    const next = C.fillNote(note, Math.max(0, t));
+    if (auto === null) auto = !d || f('notes').value === next;
+    if (auto) f('notes').value = next;
+    $('#note-reset').hidden = auto;
+    $('#note-help').textContent = auto ? (next === note ? 'You can change this note.' : 'You can change this note. Its amounts follow the total until you do.') : 'You changed this note, so check that its amounts match the total.';
   };
   form.addEventListener('change', e => {
     if (e.target.name !== 'product') return;
     const p = S.products.find(x => x.id === e.target.value), rate = $('[name=rate]', e.target.closest('.line'));
     if (p?.rate && !rate.value) rate.value = p.rate;
+    // The item's usual description, unless someone has typed their own.
+    const text = $('[name=description]', e.target.closest('.line'));
+    if (!text.value.trim() || S.products.some(x => x.description === text.value.trim())) text.value = p?.description || '';
     recalc();
   });
   wireLines(form, () => saleLine({}, service, type === 'quotation'), recalc); recalc();
@@ -589,6 +611,10 @@ function settings() {
       await commit(s => { s.business.remindDays = days; for (const k of ['name', 'address', 'phone', 'email', 'footer']) s.business[k] = fd.get(k).trim(); if (n !== shownNumber) s.nextNumber = n; });
       saved('Settings saved');
     });
+    onForm($('#notes'), async fd => {
+      await commit(s => { for (const k of ['quoteNote', 'serviceNote']) s.business[k] = fd.get(k).trim(); });
+      saved('Notes saved');
+    });
     $('#restore').onchange = e => readFile(e.target, restore);
     $('#qb').onchange = e => readFile(e.target, qbPreview);
     showPeople();
@@ -601,6 +627,9 @@ function settings() {
     <h2>Business details and numbering</h2><form id="business" autocomplete="off"><div class="grid">${field('Business name', 'name', b.name)}${field('Phone', 'phone', b.phone)}${field('Email', 'email', b.email)}${field('Next invoice or receipt number', 'nextNumber', S.nextNumber, 'inputmode="numeric"')}${field('Remind me of celebrations, days ahead', 'remindDays', ahead(), 'inputmode="numeric"')}</div>
     <div class="grid"><label>Address<textarea name="address" rows="3">${esc(b.address)}</textarea></label><label>Footer on invoices and receipts<textarea name="footer" rows="3">${esc(b.footer)}</textarea></label></div>
     <p class="err" role="alert"></p><button class="primary">Save details</button></form>
+    <h2>Standard notes on quotations</h2><form id="notes" autocomplete="off"><p>Each new quotation starts with this note, and you can change it there. Write {total} for the total, and {20%} for a share of it.</p>
+    <div class="grid"><label>Bakery quotations<textarea name="quoteNote" rows="8">${esc(b.quoteNote)}</textarea></label><label>Service quotations<textarea name="serviceNote" rows="8">${esc(b.serviceNote)}</textarea></label></div>
+    <p class="err" role="alert"></p><button class="primary">Save notes</button></form>
     <h2>Items you sell</h2><table><tbody>${S.products.map(p => `<tr><td><button class="link" data-act="product" data-id="${esc(p.id)}">${esc(p.name)}</button>${p.archived ? ' (hidden)' : ''}</td><td>${esc(acct(p.accountId)?.name)}</td><td class="n">${p.rate ? num(p.rate) : ''}</td></tr>`).join('')}</tbody></table><p><button data-act="product">Add item</button></p>
     <h2>Accounts</h2><table><tbody>${Object.entries(C.TYPES).map(([t, label]) => S.accounts.filter(a => a.type === t).map(a => `<tr><td><button class="link" data-act="account" data-id="${esc(a.id)}">${esc(a.name)}</button>${a.archived ? ' (hidden)' : ''}</td><td>${label}</td></tr>`).join('')).join('')}</tbody></table><p><button data-act="account">Add account</button></p>`;
 }
@@ -741,8 +770,11 @@ const ACTIONS = {
   product: d => {
     const p = S.products.find(x => x.id === d.id) || {};
     modal(d.id ? 'Edit item' : 'Add item', `${field('Name', 'name', p.name, 'required')}<div class="grid" style="margin-top:14px">${pick('Income account', 'accountId', acctOpts(p.accountId, 'income', 'service'))}${money('Usual price', 'rate', p.rate)}</div>
+      ${field('Usual description', 'description', p.description)}
+      ${pick('New service quotations', 'onQuote', opt('', 'Do not add this item', p.onQuote) + opt('yes', 'Add this item', p.onQuote) + opt('optional', 'Add this item as optional', p.onQuote))}
       ${d.id ? `<label class="check"><input type="checkbox" name="archived" ${p.archived ? 'checked' : ''}><span>Hide from new sales</span></label>` : ''}`, 'Save', async f => {
-        const item = { id: d.id || C.uid(), name: f.get('name').trim(), accountId: f.get('accountId'), rate: readMoney(f.get('rate'), 'Price'), archived: !!f.get('archived') };
+        const item = { id: d.id || C.uid(), name: f.get('name').trim(), accountId: f.get('accountId'), rate: readMoney(f.get('rate'), 'Price'), archived: !!f.get('archived'),
+          description: f.get('description').trim(), onQuote: acct(f.get('accountId'))?.type === 'service' ? f.get('onQuote') : '' };
         if (!item.name) throw new Error('Enter a name.');
         await commit(s => { const i = s.products.findIndex(x => x.id === item.id); C.mustMatch(s.products[i], d.id ? p : null); if (i < 0) s.products.push(item); else s.products[i] = item; }); saved('Item saved');
       });
