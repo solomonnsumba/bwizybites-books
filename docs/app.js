@@ -852,7 +852,7 @@ function render() {
   $('#nav').innerHTML = `<img src="logo.jpg" alt="Bwizy Bites">` + NAV.map(([h, n]) => `<a href="${h}" ${h === current ? 'aria-current="page"' : ''}>${n}</a>`).join('');
   main.innerHTML = (info.offline ? '<p class="note noprint">You are offline. You can look at the books, but saving needs the internet.</p>' : '') + (Object.hasOwn(ROUTES, page) ? ROUTES[page] : missing)(a, b);
   const d = page === 'doc' && saleDoc(a);
-  document.title = d ? `Bwizy Bites ${d.type} ${C.saleNumber(d)}` : 'Bwizy Bites Books';
+  document.title = d ? `${contact(d.customerId)?.name || 'Bwizy Bites'} ${d.type} ${C.saleNumber(d)}` : 'Bwizy Bites Books';
 }
 addEventListener('hashchange', () => { if (dialog.open) dialog.close(); render(); scrollTo(0, 0); });
 render();

@@ -115,7 +115,7 @@ export async function salePdf(d, { business, customer, methods }) {
     room(split(t, o.size || 10, 170).length * 4.8);
     y = put(t, L, y, o) + 3;
   }
-  const name = `${clean(business.name)} ${d.type} ${C.saleNumber(d)}`;
+  const name = `${clean(customer.name) || clean(business.name)} ${d.type} ${C.saleNumber(d)}`;
   pdf.setProperties({ title: name });
-  return new File([pdf.output('blob')], name.replace(/[^\w .-]/g, '') + '.pdf', { type: 'application/pdf' });
+  return new File([pdf.output('blob')], name.replace(/[\\/:*?"<>|\n]/g, ' ').replace(/\s+/g, ' ').trim() + '.pdf', { type: 'application/pdf' });
 }
