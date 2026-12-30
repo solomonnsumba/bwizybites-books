@@ -109,7 +109,8 @@ export async function salePdf(d, { business, customer, methods }) {
     put('Total with the optional items', L + 2, y, { style: 'bold' }); put(num(C.saleTotal(d) + C.optionalTotal(d)), COLS.amount, y, { style: 'bold', align: 'right' });
   }
   y += 12;
-  for (const [t, o] of [[d.notes, { width: 170 }], [business.footer, { width: 170, size: 9, color: MUTE }]]) {
+  // Each paragraph of the note stays together, and a long note carries on over the page.
+  for (const [t, o] of [...(d.notes || '').split(/\n\s*\n/).map(t => [t, { width: 170 }]), [business.footer, { width: 170, size: 9, color: MUTE }]]) {
     if (!clean(t)) continue;
     room(split(t, o.size || 10, 170).length * 4.8);
     y = put(t, L, y, o) + 3;
