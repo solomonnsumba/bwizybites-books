@@ -272,7 +272,9 @@ function saleForm(kind, id, quoteId) {
   const inv = type === 'invoice', quote = type === 'quotation';
   const service = isNewService || C.isService(d || q || {}), home = service ? '#/services' : quote ? '#/quotes' : '#/sales';
   const start = service && quote && !d ? startItems() : [];
-  const from = d || q; // a new invoice can start as a copy of an accepted quotation
+  // A service quotation saved with no words is filled in when it is opened to edit.
+  const blank = service && quote && d && !d.notes;
+  const from = blank ? { ...d, items: d.items.map(l => ({ ...l, description: l.description || S.products.find(p => p.id === productKey(l))?.description || '' })) } : d || q; // a new invoice can start as a copy of an accepted quotation
   const date = d?.date || today();
   queueMicrotask(() => wireSale(type, d, q, service));
   return head(`${d ? 'Edit' : 'New'} ${service ? 'service ' : ''}${type} ${d ? C.saleNumber(d) : ''}`) + (q ? `<p class="note">From quotation ${esc(C.saleNumber(q))}. Check the details, then add a deposit if one was paid.${q.items.some(l => l.optional) ? ' <b>Remove the optional lines the customer did not choose.</b>' : ''}</p>` : '') + `<form autocomplete="off">
@@ -318,7 +320,7 @@ function wireSale(type, d, q, service) {
     if (!note) return;
     // The amounts follow the total until someone changes the note by hand.
     const next = C.fillNote(note, Math.max(0, t));
-    if (auto === null) auto = !d || f('notes').value === next;
+    if (auto === null) auto = !d || (service && !d.notes) || f('notes').value === next;
     if (auto) f('notes').value = next;
     $('#note-reset').hidden = auto;
     $('#note-help').textContent = auto ? (next === note ? 'You can change this note.' : 'You can change this note. Its amounts follow the total until you do.') : 'You changed this note, so check that its amounts match the total.';
@@ -870,4 +872,18 @@ DB.start((next, data = {}) => {
   // Show other people's changes, but never wipe a form someone is filling in.
   if ((data.changed || !!wasOffline !== !!data.offline) && !$('form', main) && !dialog.open) render();
 });
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+// The app often stays open for days, so it checks for a new version and loads it by itself.
+// Someone in the middle of typing is asked first, so nothing they typed is lost.
+if ('serviceWorker' in navigator && isSecureContext) {
+  const had = !!navigator.serviceWorker.controller;
+  let waiting = false;
+  const update = () => { if (!waiting) return; if (!$('form', main) && !dialog.open) location.reload(); else $('#update').hidden = false; };
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { waiting = true; update(); } });
+  addEventListener('hashchange', update);
+  $('#update button').onclick = () => location.reload();
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    const check = () => { if (!document.hidden) reg.update().catch(() => {}); };
+    document.addEventListener('visibilitychange', check);
+    setInterval(check, 15 * 60 * 1000);
+  }).catch(() => {});
+}
