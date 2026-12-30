@@ -3,7 +3,7 @@
 // The journal is always derived from the saved documents, never stored, so the two cannot disagree.
 
 export const TYPES = {
-  cash: 'Cash account', income: 'Income', cogs: 'Cost of sales', expense: 'Expense',
+  cash: 'Cash account', income: 'Income', service: 'Service income', cogs: 'Cost of sales', expense: 'Expense',
   equity: 'Equity', receivable: 'Receivable', payable: 'Payable',
 };
 
@@ -66,7 +66,13 @@ const needCash = (s, id) => need(account(s, id)?.type === 'cash', 'Choose a cash
 
 // ---------- Totals ----------
 export const lineAmount = l => Math.round(l.qty * l.rate);
-export const subtotal = d => sum(d.items, lineAmount);
+// Optional lines on a quotation are shown to the customer but are not in its total.
+export const subtotal = d => sum(d.items.filter(l => !l.optional), lineAmount);
+export const optionalTotal = d => sum(d.items.filter(l => l.optional), lineAmount);
+// Services, such as setting up this app for another bakery, are kept apart from baking:
+// they have their own income accounts and their own numbers, and no cost of sales.
+export const isService = d => d.line === 'service';
+const sameLine = d => x => isService(x) === isService(d);
 export const saleTotal = d => subtotal(d) - (d.discount || 0) + (d.shipping || 0);
 export const expenseTotal = e => sum(e.lines, l => l.amount);
 export const paid = d => sum(d.payments, p => p.amount);
@@ -115,17 +121,18 @@ function checkItems(s, d) {
     need(l.service, 'Every line needs an item.');
     need(l.qty > 0 && Number.isFinite(l.qty), 'Quantities must be more than zero.');
     need(whole(l.rate) && l.rate >= 0, 'Prices must be whole shillings.');
-    need(account(s, l.accountId)?.type === 'income' || (d.historical && !l.accountId), 'Each item needs an income account.');
+    need(account(s, l.accountId)?.type === (isService(d) ? 'service' : 'income') || (d.historical && !l.accountId), 'Each item needs an income account.');
   }
   d.discount ||= 0; d.shipping ||= 0;
   need(whole(d.discount) && d.discount >= 0 && whole(d.shipping) && d.shipping >= 0, 'Discount and delivery must be whole shillings.');
+  need(!isService(d) || !d.shipping, 'Services have no delivery charge.');
   need(d.discount <= subtotal(d), 'The discount is more than the items.');
   need(saleTotal(d) > 0, 'The total must be more than zero.');
 }
 
 // A quotation is only an offer. It is kept apart from sales, so it never reaches the journal,
 // the reports or what customers owe. It has its own numbers, which leaves no gaps in the invoices.
-export const saleNumber = d => (d.type === 'quotation' ? `Q-${String(d.number).padStart(3, '0')}` : String(d.number));
+export const saleNumber = d => (d.type === 'quotation' || isService(d) ? `${isService(d) ? 'S' : ''}${d.type === 'quotation' ? 'Q' : ''}-${String(d.number).padStart(3, '0')}` : String(d.number));
 export const quoteInvoice = (s, q) => s.sales.find(d => d.quoteId === q.id && !d.void);
 export function quoteStatus(s, q, today) {
   if (quoteInvoice(s, q)) return 'Accepted';
@@ -138,7 +145,7 @@ export function saveQuote(s, input) {
   need(!q.due || isDate(q.due) && q.due >= q.date, 'The quotation must be valid until its date or later.');
   if (!q.id) q.id = uid();
   need(!quoteInvoice(s, q), 'This quotation already has an invoice.');
-  q.number = s.quotes.find(x => x.id === q.id)?.number ?? Math.max(0, ...s.quotes.map(x => x.number)) + 1;
+  q.number = s.quotes.find(x => x.id === q.id)?.number ?? Math.max(0, ...s.quotes.filter(sameLine(q)).map(x => x.number)) + 1;
   upsert(s.quotes, q);
   return q;
 }
@@ -147,6 +154,7 @@ export function saveQuote(s, input) {
 export function saveSale(s, input) {
   const d = structuredClone(input);
   need(d.type === 'invoice' || d.type === 'receipt', 'Choose invoice or receipt.');
+  for (const l of d.items) delete l.optional; // whatever is on an invoice was accepted
   checkItems(s, d);
   d.payments ||= [];
   const total = saleTotal(d);
@@ -160,14 +168,15 @@ export function saveSale(s, input) {
   if (!d.id) d.id = uid();
   const old = s.sales.find(x => x.id === d.id);
   if (old) d.number = old.number;
+  else if (d.number == null && isService(d)) d.number = Math.max(0, ...s.sales.filter(isService).map(x => x.number)) + 1;
   else if (d.number == null) {
-    const used = new Set(s.sales.map(x => x.number));
+    const used = new Set(s.sales.filter(sameLine(d)).map(x => x.number));
     let n = s.nextNumber;
     while (used.has(n)) n++;
     d.number = n;
     s.nextNumber = n + 1;
   }
-  need(!s.sales.some(x => x.number === d.number && x.id !== d.id), `Number ${d.number} is already used.`);
+  need(!s.sales.filter(sameLine(d)).some(x => x.number === d.number && x.id !== d.id), `Number ${saleNumber(d)} is already used.`);
   upsert(s.sales, d);
   return d;
 }
@@ -249,8 +258,8 @@ export function journal(s, basis = 'accrual') {
     if (d.void) continue;
     const parts = d.items.map(l => ({ accountId: l.accountId, amount: -lineAmount(l) }));
     if (d.shipping) parts.push({ accountId: 'shipping', amount: -d.shipping });
-    if (d.discount) parts.push({ accountId: 'discounts', amount: d.discount });
-    const base = { kind: 'sales', id: d.id, memo: `${d.type === 'invoice' ? 'Invoice' : 'Receipt'} ${d.number} · ${who(d.customerId)}` };
+    if (d.discount) parts.push({ accountId: isService(d) ? d.items[0].accountId : 'discounts', amount: d.discount });
+    const base = { kind: 'sales', id: d.id, memo: `${d.type === 'invoice' ? 'Invoice' : 'Receipt'} ${saleNumber(d)} · ${who(d.customerId)}` };
     if (!d.historical) { post(d, parts, saleTotal(d), 1, 'ar', base); continue; }
     // The QuickBooks totals already hold what was paid. Only the balance is still to come:
     // it is owed from the start, and becomes income when it is paid.
@@ -301,12 +310,12 @@ export function profitAndLoss(s, from, to, basis = 'cash', entries = journal(s, 
   }
   const section = type => {
     const rows = s.accounts.filter(a => a.type === type && totals.get(a.id))
-      .map(a => ({ id: a.id, name: a.name, amount: totals.get(a.id) * (type === 'income' ? -1 : 1) }));
+      .map(a => ({ id: a.id, name: a.name, amount: totals.get(a.id) * (type === 'income' || type === 'service' ? -1 : 1) }));
     return { rows, total: sum(rows, r => r.amount) };
   };
-  const income = section('income'), cogs = section('cogs'), expenses = section('expense');
+  const income = section('income'), services = section('service'), cogs = section('cogs'), expenses = section('expense');
   const gross = income.total - cogs.total;
-  return { income, cogs, expenses, gross, net: gross - expenses.total, excluded };
+  return { income, services, cogs, expenses, gross, net: gross + services.total - expenses.total, excluded };
 }
 
 // Splits a date range into calendar months or years, clipped to the range.
@@ -343,7 +352,7 @@ export function balanceSheet(s, asOf) {
   const assets = rows(['cash', 'receivable'], 1);
   const liabilities = rows(['payable'], -1);
   const equity = rows(['equity'], -1);
-  const earnings = -sum(s.accounts.filter(a => ['income', 'cogs', 'expense'].includes(a.type)), a => b[a.id]);
+  const earnings = -sum(s.accounts.filter(a => ['income', 'service', 'cogs', 'expense'].includes(a.type)), a => b[a.id]);
   if (earnings) equity.push({ id: 'earnings', name: 'Profit since starting this app', amount: earnings });
   return { assets, liabilities, equity,
     totalAssets: sum(assets, r => r.amount), totalLiabilities: sum(liabilities, r => r.amount), totalEquity: sum(equity, r => r.amount) };

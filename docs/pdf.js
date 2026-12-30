@@ -51,7 +51,7 @@ export async function salePdf(d, { business, customer, methods }) {
 
   const top = y;
   const party = (label, x) => put(customer.address, x, put(customer.name, x, put(label, x, top, { size: 9, color: MUTE }), { style: 'bold', width: 50 }), { width: 50 });
-  let low = Math.max(party(quote ? 'Quotation for' : 'Bill to', L), quote ? 0 : party('Ship to', 72)), my = top;
+  let low = Math.max(party(quote ? 'Quotation for' : 'Bill to', L), quote || C.isService(d) ? 0 : party('Ship to', 72)), my = top;
   for (const [k, v] of [[title + ' no.', C.saleNumber(d)], ['Date', day(d.date)], [quote ? 'Delivery date' : 'Ship date', day(d.shipDate)], [quote ? 'Valid until' : 'Due date', day(d.due)], ['Payment method', methods]]) {
     if (!v) continue;
     put(k, 128, my, { size: 9, color: MUTE });
@@ -67,16 +67,17 @@ export async function salePdf(d, { business, customer, methods }) {
     for (const [k, t] of [['qty', 'Qty'], ['rate', 'Rate'], ['amount', 'Amount']]) put(t, COLS[k], y, { ...o, align: 'right' });
     y += 9;
   };
-  header();
-  for (const l of d.items) {
-    const rows = Math.max(split(l.service, 10, 42).length, split(l.description, 10, 56).length, 1);
-    if (room(rows * 4.8 + 4)) header();
+  const rows = list => { for (const l of list) {
+    const high = Math.max(split(l.service, 10, 42).length, split(l.description, 10, 56).length, 1);
+    if (room(high * 4.8 + 4)) header();
     put(l.service, L + 2, y, { width: 42 }); put(l.description, 62, y, { width: 56 });
     put(num(l.qty), COLS.qty, y, { align: 'right' }); put(num(l.rate), COLS.rate, y, { align: 'right' }); put(num(C.lineAmount(l)), COLS.amount, y, { align: 'right' });
-    y += rows * 4.8;
+    y += high * 4.8;
     pdf.setDrawColor('#ddd6ea').line(L, y - 1, RIGHT, y - 1);
     y += 5;
-  }
+  } };
+  header();
+  rows(d.items.filter(l => !l.optional));
 
   const sums = [];
   if (d.discount || d.shipping) sums.push(['Subtotal', C.subtotal(d)]);
@@ -96,6 +97,17 @@ export async function salePdf(d, { business, customer, methods }) {
   put(quote ? 'Total' : 'Balance due', 110, y, { size: 14, style: 'bold' }); put('Ush ' + num(due), COLS.amount, y, { size: 14, style: 'bold', align: 'right' });
   y += 10;
   if (!quote && (d.void || due === 0)) put(d.void ? 'VOID' : 'PAID', COLS.amount, y, { size: 17, style: 'bold', align: 'right', color: d.void ? '#b3261e' : '#157347' });
+  const extra = d.items.filter(l => l.optional);
+  if (extra.length) {
+    y += 4;
+    room(40);
+    y = put('Optional, not in the total above', L, y, { size: 11, style: 'bold', color: '#0a2a66' }) + 5;
+    header();
+    rows(extra);
+    room(10);
+    y += 1;
+    put('Total with the optional items', L + 2, y, { style: 'bold' }); put(num(C.saleTotal(d) + C.optionalTotal(d)), COLS.amount, y, { style: 'bold', align: 'right' });
+  }
   y += 12;
   for (const [t, o] of [[d.notes, { width: 170 }], [business.footer, { width: 170, size: 9, color: MUTE }]]) {
     if (!clean(t)) continue;

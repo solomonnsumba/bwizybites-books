@@ -274,3 +274,25 @@ test('the budget follows expected sales for costs of sales and the average for o
   assert.equal(p.suppliers[0].name, 'Shop');
   assert.equal(c.spending(setup(), '2027-01-01', '2027-02-28', '2027-06-01').cogs.length, 0);
 });
+
+test('services have their own numbers and income, and never touch baking figures', () => {
+  const s = setup(); s.nextNumber = 1221;
+  s.accounts.push({ id: 'app', name: 'App income', type: 'service', system: false });
+  const line = (rate, o = {}) => ({ service: 'App', accountId: 'app', qty: 1, rate, description: '', ...o });
+  const doc = (o = {}) => invoice({ line: 'service', items: [line(500000)], ...o });
+  c.saveQuote(s, invoice({ type: 'quotation' }));
+  const q = c.saveQuote(s, doc({ type: 'quotation', items: [line(500000), line(50000, { optional: true })] }));
+  assert.deepEqual([c.saleNumber(q), c.saleTotal(q), c.optionalTotal(q)], ['SQ-001', 500000, 50000]);
+  const d = c.saveSale(s, doc({ quoteId: q.id, items: q.items, discount: 10000, payments: [pay(200000, '2027-01-10')] }));
+  assert.deepEqual([c.saleNumber(d), c.saleTotal(d), s.nextNumber, c.quoteStatus(s, q, '2027-01-11')], ['S-001', 540000, 1221, 'Accepted']);
+  const e = c.saveSale(s, doc({ type: 'receipt', payments: [{ accountId: 'momo' }] })), cake = c.saveSale(s, invoice());
+  assert.deepEqual([c.saleNumber(e), c.saleNumber(cake), s.nextNumber], ['S-002', '1221', 1222]);
+  const p = c.profitAndLoss(s, '2027-01-01', '2027-12-31', 'accrual');
+  assert.deepEqual([p.income.total, p.services.total, p.gross, p.net], [100000, 1040000, 100000, 1140000]);
+  assert.equal(c.profitAndLoss(s, '2027-01-01', '2027-12-31', 'cash').services.total, 700000);
+  assert.equal(c.spending(s, '2027-01-01', '2027-01-31', '2027-02-01').sales, 100000);
+  assert.throws(() => c.saveSale(s, doc({ items: [item(5)] })), /income account/);
+  assert.throws(() => c.saveSale(s, invoice({ items: [line(5)] })), /income account/);
+  assert.ok(c.checkBackup(JSON.parse(JSON.stringify(s))));
+  balanced(s);
+});

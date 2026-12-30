@@ -184,8 +184,8 @@ function describe(x) {
         : `Hello from ${from}! ${its(c.name)} ${what} is coming up on ${dayMonth(on)}. Would you like us to bake something special for the day?` };
     }
     case 'delivery': return { title: `Deliver to ${c.name}`, text: `${day(x.date)}, ${when(x.days)}: ${d.items.map(l => `${l.qty} x ${l.service}`).join(', ')}`, href: '#/doc/' + d.id, done: 'Done' };
-    case 'invoice': return { title: `${c.name} owes ${money}`, text: `Invoice ${d.number} was due ${when(x.days)}`.replace(/was due (in|today|tomorrow)/, 'is due $1'), late: x.days < 0, href: '#/doc/' + d.id, contact: c,
-      text2: `Hello ${c.name}, this is a reminder from ${from}. Invoice ${d.number} has a balance of ${money}, due ${day(x.date)}. Thank you!` };
+    case 'invoice': return { title: `${c.name} owes ${money}`, text: `Invoice ${C.saleNumber(d)} was due ${when(x.days)}`.replace(/was due (in|today|tomorrow)/, 'is due $1'), late: x.days < 0, href: '#/doc/' + d.id, contact: c,
+      text2: `Hello ${c.name}, this is a reminder from ${from}. Invoice ${C.saleNumber(d)} has a balance of ${money}, due ${day(x.date)}. Thank you!` };
     case 'quote': return { title: `Follow up with ${c.name}`, text: `Quotation ${C.saleNumber(d)} for ${ush(C.saleTotal(d))} ends ${when(x.days)}`, href: '#/doc/' + d.id, contact: c,
       text2: `Hello ${c.name}, this is ${from}. Quotation ${C.saleNumber(d)} for ${ush(C.saleTotal(d))} is valid until ${day(x.date)}. Would you like to go ahead?` };
     case 'bill': return { title: `Pay ${c.name}: ${ush(C.expenseBalance(d))}`, text: `Unpaid since ${day(x.date)}`, late: true, href: '#/expense/' + d.id };
@@ -220,22 +220,22 @@ function home() {
     (due.length ? `<h2 style="margin-top:0">Reminders</h2>${reminderList(due.slice(0, 4))}<p class="small"><a href="#/reminders">${due.length > 4 ? `See all ${due.length} reminders` : 'All reminders and celebration dates'}</a></p>` : '') +
     cashTiles(b) +
     `<h2>Profit in ${year}</h2><table class="report"><tbody>
-      ${[['Income', p.income.total], ['Cost of sales', -p.cogs.total], ['Expenses', -p.expenses.total]].map(([k, v]) => `<tr><td>${k}</td><td class="n">${ush(v)}</td></tr>`).join('')}
+      ${[['Income', p.income.total], ['Cost of sales', -p.cogs.total], ...(p.services.total ? [['Service income', p.services.total]] : []), ['Expenses', -p.expenses.total]].map(([k, v]) => `<tr><td>${k}</td><td class="n">${ush(v)}</td></tr>`).join('')}
       <tr class="net"><td>Net profit</td><td class="n">${ush(p.net)}</td></tr></tbody></table>
       <p class="small mute">Cash basis: counts money when it is received or paid. <a href="#/reports">See the full report</a></p>
     <h2>Waiting for payment</h2>${owed.length ? salesTable(owed) : '<p class="mute">No customer owes you money.</p>'}`;
 }
 
 const salesTable = list => `<div class="scroll"><table><thead><tr><th>No.</th><th>Customer</th><th class="opt">Date</th><th class="opt">Type</th><th>Status</th><th class="n">Total</th></tr></thead><tbody>
-  ${list.map(d => `<tr class="${d.void ? 'void' : ''}"><td><a href="#/doc/${esc(d.id)}">${esc(d.number)}</a></td><td>${esc(contact(d.customerId)?.name)}</td><td class="opt">${day(d.date)}</td><td class="opt">${d.type === 'invoice' ? 'Invoice' : 'Receipt'}</td>
+  ${list.map(d => `<tr class="${d.void ? 'void' : ''}"><td><a href="#/doc/${esc(d.id)}">${esc(C.saleNumber(d))}</a></td><td>${esc(contact(d.customerId)?.name)}</td><td class="opt">${day(d.date)}</td><td class="opt">${d.type === 'invoice' ? 'Invoice' : 'Receipt'}</td>
   <td><span class="tag ${C.saleStatus(d, today())}">${C.saleStatus(d, today())}</span></td><td class="n">${num(C.saleTotal(d))}${C.paid(d) && C.saleBalance(d) > 0 ? `<div class="small mute">owes ${num(C.saleBalance(d))}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
 
 const search = `<label class="noprint" style="max-width:360px;margin-bottom:12px">Search<input type="search" id="search" autocomplete="off"></label>`;
 const emptyBox = (text, link, label) => `<div class="empty"><p>${text}</p><a class="btn primary" href="${link}">${label}</a></div>`;
-const salesHead = (page, actions) => head('Sales', actions) + `<div class="tabs noprint">${[['sales', 'Invoices and receipts'], ['quotes', 'Quotations']].map(([p, n]) =>
+const salesHead = (page, actions) => head('Sales', actions) + `<div class="tabs noprint">${[['sales', 'Invoices and receipts'], ['quotes', 'Quotations'], ['services', 'Services']].map(([p, n]) =>
   `<a href="#/${p}" ${p === page ? 'aria-current="page"' : ''}>${n}</a>`).join('')}</div>`;
 function sales() {
-  const list = [...S.sales].sort((a, b) => b.number - a.number);
+  const list = S.sales.filter(d => !C.isService(d)).sort((a, b) => b.number - a.number);
   return salesHead('sales', `<a class="btn primary" href="#/sale/receipt">New receipt</a><a class="btn" href="#/sale/invoice">New invoice</a>`) +
     (list.length ? search + salesTable(list) : emptyBox('Use a receipt when the customer pays in full now. Use an invoice for a deposit or later payment.', '#/sale/receipt', 'New receipt'));
 }
@@ -243,41 +243,45 @@ const quoteTable = list => `<div class="scroll"><table><thead><tr><th>No.</th><t
     ${list.map(q => { const st = C.quoteStatus(S, q, today()); return `<tr><td><a href="#/doc/${esc(q.id)}">${esc(C.saleNumber(q))}</a></td><td>${esc(contact(q.customerId)?.name)}</td><td class="opt">${day(q.date)}</td><td class="opt">${day(q.due)}</td>
       <td><span class="tag ${st}">${st}</span></td><td class="n">${num(C.saleTotal(q))}</td></tr>`; }).join('')}</tbody></table></div>`;
 function quotes() {
-  const list = [...S.quotes].sort((a, b) => b.number - a.number);
+  const list = S.quotes.filter(d => !C.isService(d)).sort((a, b) => b.number - a.number);
   return salesHead('quotes', `<a class="btn primary" href="#/sale/quotation">New quotation</a>`) +
     (list.length ? search + quoteTable(list)
     : emptyBox('Send a price before the customer decides. A quotation is not counted as income or as money owed. When they accept, turn it into an invoice.', '#/sale/quotation', 'New quotation'));
 }
 
 const productKey = l => S.products.find(p => p.name === l.service && p.accountId === l.accountId)?.id;
-function saleLine(l = {}) {
+function saleLine(l = {}, service = false, quote = false) {
   const key = l.service ? productKey(l) : '';
   return `<div class="line s">
-    ${pick('Item', 'product', `<option value="">Choose</option>${opts(S.products.filter(p => !p.archived || p.id === key), key)}${l.service && !key ? `<option value="keep" selected>${esc(l.service)}</option>` : ''}`,
+    ${pick('Item', 'product', `<option value="">Choose</option>${opts(S.products.filter(p => (!p.archived && (acct(p.accountId)?.type === 'service') === service) || p.id === key), key)}${l.service && !key ? `<option value="keep" selected>${esc(l.service)}</option>` : ''}`,
       `data-service="${esc(l.service)}" data-account="${esc(l.accountId)}"`)}
     ${field('Description', 'description', l.description)}${field('Qty', 'qty', l.qty ?? 1, 'inputmode="decimal"')}${money('Price', 'rate', l.rate)}
-    <output>0</output><button type="button" class="x" data-remove aria-label="Remove line">×</button></div>`;
+    <output>0</output><button type="button" class="x" data-remove aria-label="Remove line">×</button>
+    ${quote ? `<label class="check wide"><input type="checkbox" name="optional" ${l.optional ? 'checked' : ''}><span>Optional: show the price, but leave it out of the total</span></label>` : ''}</div>`;
 }
 function saleForm(kind, id, quoteId) {
+  const isNewService = /^service-/.test(kind || '');
+  kind = kind?.replace('service-', '');
   const d = id ? saleDoc(id) : null, q = quoteId ? S.quotes.find(x => x.id === quoteId) : null;
   const type = d ? d.type : ['invoice', 'quotation'].includes(kind) ? kind : 'receipt';
   if ((id && !d) || d?.void || (quoteId && (!q || C.quoteInvoice(S, q))) || (type === 'quotation' && d && C.quoteInvoice(S, d))) return missing();
   const inv = type === 'invoice', quote = type === 'quotation';
+  const service = isNewService || C.isService(d || q || {}), home = service ? '#/services' : quote ? '#/quotes' : '#/sales';
   const from = d || q; // a new invoice can start as a copy of an accepted quotation
   const date = d?.date || today();
-  queueMicrotask(() => wireSale(type, d, q));
-  return head(`${d ? 'Edit' : 'New'} ${type} ${d ? C.saleNumber(d) : ''}`) + (q ? `<p class="note">From quotation ${esc(C.saleNumber(q))}. Check the details, then add a deposit if one was paid.</p>` : '') + `<form autocomplete="off">
+  queueMicrotask(() => wireSale(type, d, q, service));
+  return head(`${d ? 'Edit' : 'New'} ${service ? 'service ' : ''}${type} ${d ? C.saleNumber(d) : ''}`) + (q ? `<p class="note">From quotation ${esc(C.saleNumber(q))}. Check the details, then add a deposit if one was paid.${q.items.some(l => l.optional) ? ' <b>Remove the optional lines the customer did not choose.</b>' : ''}</p>` : '') + `<form autocomplete="off">
     <div class="grid">${pick('Customer', 'customerId', `<option value="">Choose</option>${opts(people('customer', from?.customerId), from?.customerId)}<option value="+">+ New customer</option>`)}
-    ${field('Date', 'date', date, 'type="date" required')}${field('Delivery date', 'shipDate', from ? from.shipDate : quote ? '' : date, 'type="date"')}
+    ${field('Date', 'date', date, 'type="date" required')}${service ? '' : field('Delivery date', 'shipDate', from ? from.shipDate : quote ? '' : date, 'type="date"')}
     ${quote ? field('Valid until', 'due', d ? d.due : C.addDays(date, 14), 'type="date"') : inv ? field('Payment due', 'due', d ? d.due : C.addDays(date, 30), 'type="date"') : pick('Paid into', 'accountId', unknownOpt(d) + acctOpts(d?.payments[0].accountId, 'cash'))}</div>
-    <div class="lines">${(from?.items || [{}]).map(saleLine).join('')}</div><button type="button" data-add>Add item</button>
-    <div class="sums">${money('Discount', 'discount', from?.discount)}${money('Delivery charge', 'shipping', from?.shipping)}
+    <div class="lines">${(from?.items || [{}]).map(l => saleLine(l, service, quote)).join('')}</div><button type="button" data-add>Add item</button>
+    <div class="sums">${money('Discount', 'discount', from?.discount)}${service ? '' : money('Delivery charge', 'shipping', from?.shipping)}
       <div class="total"><span>Total</span><span id="total"></span></div>
       ${inv && !d ? pick('Payment now', 'payNow', opt('none', 'No payment yet') + opt('deposit', 'Deposit') + opt('full', 'Full payment'))
         + `<div id="dep" hidden>${money('Deposit amount', 'deposit')}</div><div id="into" hidden>${pick('Paid into', 'accountId', acctOpts('', 'cash'))}</div>` : ''}</div>
     <label>Note on the ${type}<textarea name="notes" rows="2">${esc(from?.notes)}</textarea></label>
-    ${quote ? '' : historicalBox(d?.historical, 'sale')}<p class="err" role="alert"></p>
-    <div class="row"><button class="primary">Save ${type}</button><a class="btn x" href="${from ? '#/doc/' + esc(from.id) : quote ? '#/quotes' : '#/sales'}">Cancel</a></div></form>`;
+    ${quote || service ? '' : historicalBox(d?.historical, 'sale')}<p class="err" role="alert"></p>
+    <div class="row"><button class="primary">Save ${type}</button><a class="btn x" href="${from ? '#/doc/' + esc(from.id) : home}">Cancel</a></div></form>`;
 }
 function wireLines(form, make, recalc) {
   const box = $('.lines', form);
@@ -286,19 +290,19 @@ function wireLines(form, make, recalc) {
   form.addEventListener('input', recalc);
 }
 const val = (row, name) => $(`[name=${name}]`, row).value.trim();
-function wireSale(type, d, q) {
+function wireSale(type, d, q, service) {
   const form = $('form', main);
   if (!form) return;
   wirePeople(form.elements.customerId, 'customer');
-  if (type !== 'quotation') wireHistorical(form, !d);
+  if (type !== 'quotation' && !service) wireHistorical(form, !d);
   const f = n => form.elements[n];
   const recalc = () => {
     let t = 0;
     for (const r of $$('.line', form)) {
       const a = Math.round((Number(val(r, 'qty')) || 0) * quiet(val(r, 'rate')));
-      $('output', r).textContent = num(a); t += a;
+      $('output', r).textContent = num(a); if (!$('[name=optional]', r)?.checked) t += a;
     }
-    $('#total').textContent = ush(t - quiet(f('discount').value) + quiet(f('shipping').value));
+    $('#total').textContent = ush(t - quiet(f('discount').value) + quiet(f('shipping')?.value));
   };
   form.addEventListener('change', e => {
     if (e.target.name !== 'product') return;
@@ -306,7 +310,7 @@ function wireSale(type, d, q) {
     if (p?.rate && !rate.value) rate.value = p.rate;
     recalc();
   });
-  wireLines(form, saleLine, recalc); recalc();
+  wireLines(form, () => saleLine({}, service, type === 'quotation'), recalc); recalc();
   f('payNow')?.addEventListener('change', () => {
     $('#dep').hidden = f('payNow').value !== 'deposit'; $('#into').hidden = f('payNow').value === 'none';
   });
@@ -314,9 +318,9 @@ function wireSale(type, d, q) {
     const items = $$('.line', form).map(r => {
       const sel = $('[name=product]', r), p = S.products.find(x => x.id === sel.value);
       return { service: sel.value === 'keep' ? sel.dataset.service : p?.name, accountId: sel.value === 'keep' ? sel.dataset.account : p?.accountId,
-        description: val(r, 'description'), qty: Number(val(r, 'qty')), rate: readMoney(val(r, 'rate'), 'Price') };
+        description: val(r, 'description'), qty: Number(val(r, 'qty')), rate: readMoney(val(r, 'rate'), 'Price'), ...($('[name=optional]', r)?.checked && { optional: true }) };
     });
-    const doc = { ...d, type, customerId: fd.get('customerId'), date: fd.get('date'), shipDate: fd.get('shipDate'), due: fd.get('due') || '', items,
+    const doc = { ...d, type, ...(service && { line: 'service' }), customerId: fd.get('customerId'), date: fd.get('date'), shipDate: fd.get('shipDate') || '', due: fd.get('due') || '', items,
       discount: readMoney(fd.get('discount'), 'Discount'), shipping: readMoney(fd.get('shipping'), 'Delivery'), notes: fd.get('notes').trim(),
       historical: !!fd.get('historical'), payments: d?.payments || [] };
     if (type === 'quotation') {
@@ -331,7 +335,7 @@ function wireSale(type, d, q) {
       if (dep) doc.payments = [{ id: C.uid(), date: doc.date, accountId: fd.get('accountId'), amount: dep, note: now === 'full' ? 'Payment' : 'Deposit' }];
     }
     const out = await commit(s => { C.mustMatch(s.sales.find(x => x.id === d?.id), d); if (q) C.mustMatch(s.quotes.find(x => x.id === q.id), q); return C.saveSale(s, doc); });
-    toast(`Saved ${type} ${out.number}`); go('#/doc/' + out.id);
+    toast(`Saved ${type} ${C.saleNumber(out)}`); go('#/doc/' + out.id);
   });
 }
 
@@ -348,33 +352,42 @@ function preparePdf(d) {
   }
   return ready;
 }
+// Work that is not baking, such as setting up this app for another bakery.
+function services() {
+  const sold = S.sales.filter(C.isService).sort((a, b) => b.number - a.number), quoted = S.quotes.filter(C.isService).sort((a, b) => b.number - a.number);
+  return salesHead('services', `<a class="btn primary" href="#/sale/service-quotation">New quotation</a><a class="btn" href="#/sale/service-invoice">New invoice</a><a class="btn" href="#/sale/service-receipt">New receipt</a>`) +
+    `<p class="mute">Services have their own numbers and their own income account, apart from your baking. Change what you offer under <a href="#/settings">Settings</a>, Items you sell.</p>
+    <h2>Quotations</h2>${quoted.length ? quoteTable(quoted) : '<p class="mute">No service quotations yet.</p>'}<h2>Invoices and receipts</h2>${sold.length ? salesTable(sold) : '<p class="mute">No service invoices or receipts yet.</p>'}`;
+}
 function docPage(id) {
   const d = saleDoc(id);
   if (!d) return missing();
   preparePdf(d);
-  const c = contact(d.customerId) || {}, b = S.business, inv = d.type === 'invoice', quote = d.type === 'quotation', bal = C.saleBalance(d);
+  const c = contact(d.customerId) || {}, b = S.business, inv = d.type === 'invoice', quote = d.type === 'quotation', bal = C.saleBalance(d), service = C.isService(d), extra = d.items.filter(l => l.optional);
+  const row = l => `<tr><td>${esc(l.service)}</td><td>${esc(l.description)}</td><td class="n">${esc(l.qty)}</td><td class="n">${num(l.rate)}</td><td class="n">${num(C.lineAmount(l))}</td></tr>`;
   const who = `<b>${esc(c.name)}</b><div class="pre">${esc(c.address)}</div>`;
   const methods = [...new Set(d.payments.map(p => acct(p.accountId)?.name).filter(Boolean))].join(', ');
   const r = (k, v) => `<tr><td class="k">${k}</td><td class="n">${num(v)}</td></tr>`;
   const st = quote && C.quoteStatus(S, d, today()), made = quote && C.quoteInvoice(S, d), source = d.quoteId && S.quotes.find(x => x.id === d.quoteId);
   const title = quote ? 'Quotation' : inv ? 'Invoice' : 'Receipt';
-  return `<div class="head noprint"><a href="#/${quote ? 'quotes' : 'sales'}">Back to ${quote ? 'quotations' : 'sales'}</a><div class="row">
+  return `<div class="head noprint"><a href="#/${service ? 'services' : quote ? 'quotes' : 'sales'}">Back to ${service ? 'services' : quote ? 'quotations' : 'sales'}</a><div class="row">
       ${quote && !made && !d.declined ? `<a class="btn primary" href="#/sale/invoice/${esc(d.id)}">Accepted: make invoice</a>` : ''}
       ${!quote && !d.void && bal > 0 ? `<button class="primary" data-act="pay-sale" data-id="${esc(d.id)}">Record payment</button>` : ''}
       <button data-act="print">Print or save PDF</button><button data-act="whatsapp" data-id="${esc(d.id)}">WhatsApp PDF</button>
       ${quote ? (made ? '' : `<a class="btn" href="#/edit/${esc(d.id)}">Edit</a><button data-act="decline" data-id="${esc(d.id)}">${d.declined ? 'Reopen' : 'Mark declined'}</button>`) : d.void ? '' : `<a class="btn" href="#/edit/${esc(d.id)}">Edit</a><button class="danger" data-act="void-sale" data-id="${esc(d.id)}">Void</button>`}</div></div>
     ${d.historical ? `<p class="note noprint">Record only. ${bal > 0 ? 'What was paid before is already counted in the QuickBooks totals. The balance will count as income when it is paid.' : 'This sale is already counted in the QuickBooks totals.'}</p>` : ''}
-    ${quote ? `<p class="note noprint"><b>${st}.</b> ${made ? `See <a href="#/doc/${esc(made.id)}">invoice ${esc(made.number)}</a>.` : 'This is an offer. It is not counted as income or as money owed.'}</p>` : ''}
+    ${quote ? `<p class="note noprint"><b>${st}.</b> ${made ? `See <a href="#/doc/${esc(made.id)}">invoice ${esc(C.saleNumber(made))}</a>.` : 'This is an offer. It is not counted as income or as money owed.'}</p>` : ''}
     ${source ? `<p class="noprint">From <a href="#/doc/${esc(source.id)}">quotation ${esc(C.saleNumber(source))}</a></p>` : ''}
     <article class="doc"><div class="top"><div><b style="font-size:19px">${esc(b.name)}</b><div class="pre small">${esc([b.address, b.phone, b.email].filter(Boolean).join('\n'))}</div></div><img src="logo-round.png" alt="Bwizy Bites logo"></div>
     <h1>${title === 'Receipt' ? 'Sales receipt' : title}</h1>
-    <div class="meta"><div><div class="k">${quote ? 'Quotation for' : 'Bill to'}</div>${who}</div><div>${quote ? '' : `<div class="k">Ship to</div>${who}`}</div>
+    <div class="meta"><div><div class="k">${quote ? 'Quotation for' : 'Bill to'}</div>${who}</div><div>${quote || service ? '' : `<div class="k">Ship to</div>${who}`}</div>
       <dl><dt>${title} no.</dt><dd>${esc(C.saleNumber(d))}</dd><dt>Date</dt><dd>${day(d.date)}</dd>${d.shipDate ? `<dt>${quote ? 'Delivery date' : 'Ship date'}</dt><dd>${day(d.shipDate)}</dd>` : ''}${d.due ? `<dt>${quote ? 'Valid until' : 'Due date'}</dt><dd>${day(d.due)}</dd>` : ''}${methods ? `<dt>Payment method</dt><dd>${esc(methods)}</dd>` : ''}</dl></div>
     <table><thead><tr><th>Item</th><th>Description</th><th class="n">Qty</th><th class="n">Rate</th><th class="n">Amount</th></tr></thead><tbody>
-      ${d.items.map(l => `<tr><td>${esc(l.service)}</td><td>${esc(l.description)}</td><td class="n">${esc(l.qty)}</td><td class="n">${num(l.rate)}</td><td class="n">${num(C.lineAmount(l))}</td></tr>`).join('')}</tbody></table>
+      ${d.items.filter(l => !l.optional).map(row).join('')}</tbody></table>
     <table class="sum"><tbody>${d.discount || d.shipping ? r('Subtotal', C.subtotal(d)) : ''}${d.discount ? r('Discount', -d.discount) : ''}${d.shipping ? r('Delivery', d.shipping) : ''}
       ${quote ? '' : r('Total', C.saleTotal(d)) + (inv ? C.paymentList(d).map(p => r(p.label + (p.date ? `, ${day(p.date)}` : ''), p.amount)).join('') : r('Amount received', C.paid(d)))}
       <tr class="due"><td>${quote ? 'Total' : 'Balance due'}</td><td class="n">${ush(bal)}</td></tr></tbody></table>
+    ${extra.length ? `<h3>Optional, not in the total above</h3><table><tbody>${extra.map(row).join('')}<tr><td colspan="4"><b>Total with the optional items</b></td><td class="n"><b>${num(C.saleTotal(d) + C.optionalTotal(d))}</b></td></tr></tbody></table>` : ''}
     ${d.void ? '<div class="stamp v">VOID</div>' : !quote && bal === 0 ? '<div class="stamp">PAID</div>' : ''}
     ${d.notes ? `<p class="pre">${esc(d.notes)}</p>` : ''}${b.footer ? `<p class="small mute pre">${esc(b.footer)}</p>` : ''}</article>
     ${inv && d.payments.length ? `<div class="noprint"><h2>Payments</h2>${paymentsTable('sales', d)}</div>` : ''}`;
@@ -509,6 +522,7 @@ function reportRows() {
         .map(a => ({ name: a.name, amounts: line(p => p[key].rows.find(r => r.id === a.id)?.amount || 0) })) });
     return { columns: by.cols.length ? [...by.cols.map(c => colLabel(c.label)), 'Total'] : [], excluded: all.excluded,
       rows: [...sec('Income', join('income'), 'Total income'), ...sec('Cost of sales', join('cogs'), 'Total cost of sales'), ['tot', 'Gross profit', line(p => p.gross)],
+        ...(join('services').rows.length ? sec('Service income', join('services'), 'Total service income') : []),
         ...sec('Expenses', join('expenses'), 'Total expenses'), ['net', 'Net profit', line(p => p.net)]] };
   }
   if (R.kind === 'budget') {
@@ -629,7 +643,7 @@ const confirmVoid = (kind, id, label) => modal(`Void ${label}?`, '<p>It stays on
 function payDialog(kind, id) {
   const d = S[kind].find(x => x.id === id), sale = kind === 'sales', owing = sale ? C.saleBalance(d) : C.expenseBalance(d), before = C.paid(d);
   const part = !sale ? 'Part payment' : before ? 'Another installment' : 'Deposit (first installment)';
-  modal(sale ? `Payment for invoice ${d.number}` : 'Pay supplier', `<table><tbody><tr><td>Total</td><td class="n">${ush(owing + before)}</td></tr><tr><td>Paid so far</td><td class="n">${ush(before)}</td></tr><tr><td><b>Still owing</b></td><td class="n"><b>${ush(owing)}</b></td></tr></tbody></table>
+  modal(sale ? `Payment for invoice ${C.saleNumber(d)}` : 'Pay supplier', `<table><tbody><tr><td>Total</td><td class="n">${ush(owing + before)}</td></tr><tr><td>Paid so far</td><td class="n">${ush(before)}</td></tr><tr><td><b>Still owing</b></td><td class="n"><b>${ush(owing)}</b></td></tr></tbody></table>
     <div class="grid" style="margin-top:16px">${pick('This payment is', 'part', opt('', `${before ? 'Final' : 'Full'} payment, ${ush(owing)}`) + opt('1', part))}<div id="part" hidden>${money('Amount', 'amount')}</div></div>
     <div class="grid">${pick(sale ? 'Paid into' : 'Paid from', 'accountId', acctOpts('', 'cash'))}${field('Date', 'date', today(), 'type="date" required')}</div>`, 'Save payment', async f => {
     const amount = f.get('part') ? readMoney(f.get('amount')) : owing;
@@ -691,7 +705,7 @@ const ACTIONS = {
     }, 'danger');
   },
   'restore-person': async d => { await commit(s => { delete s.contacts.find(x => x.id === d.id).archived; }); saved('Restored'); },
-  'void-sale': d => confirmVoid('sales', d.id, 'number ' + S.sales.find(x => x.id === d.id).number),
+  'void-sale': d => confirmVoid('sales', d.id, 'number ' + C.saleNumber(S.sales.find(x => x.id === d.id))),
   'void-expense': d => confirmVoid('expenses', d.id, 'this expense'),
   unpay: d => modal('Remove this payment?', '<p>The amount will be owing again.</p>', 'Remove', async () => {
     await commit(s => { const x = s[d.kind].find(y => y.id === d.id); x.payments = x.payments.filter(p => p.id !== d.pay); }); saved('Payment removed');
@@ -726,7 +740,7 @@ const ACTIONS = {
   },
   product: d => {
     const p = S.products.find(x => x.id === d.id) || {};
-    modal(d.id ? 'Edit item' : 'Add item', `${field('Name', 'name', p.name, 'required')}<div class="grid" style="margin-top:14px">${pick('Income account', 'accountId', acctOpts(p.accountId, 'income'))}${money('Usual price', 'rate', p.rate)}</div>
+    modal(d.id ? 'Edit item' : 'Add item', `${field('Name', 'name', p.name, 'required')}<div class="grid" style="margin-top:14px">${pick('Income account', 'accountId', acctOpts(p.accountId, 'income', 'service'))}${money('Usual price', 'rate', p.rate)}</div>
       ${d.id ? `<label class="check"><input type="checkbox" name="archived" ${p.archived ? 'checked' : ''}><span>Hide from new sales</span></label>` : ''}`, 'Save', async f => {
         const item = { id: d.id || C.uid(), name: f.get('name').trim(), accountId: f.get('accountId'), rate: readMoney(f.get('rate'), 'Price'), archived: !!f.get('archived') };
         if (!item.name) throw new Error('Enter a name.');
@@ -735,7 +749,7 @@ const ACTIONS = {
   },
   account: d => {
     const a = acct(d.id);
-    modal(a ? 'Edit account' : 'Add account', `<div class="grid">${field('Name', 'name', a?.name, 'required')}${a ? '' : pick('Type', 'type', ['cash', 'income', 'cogs', 'expense'].map(t => opt(t, C.TYPES[t])).join(''))}</div>
+    modal(a ? 'Edit account' : 'Add account', `<div class="grid">${field('Name', 'name', a?.name, 'required')}${a ? '' : pick('Type', 'type', ['cash', 'income', 'service', 'cogs', 'expense'].map(t => opt(t, C.TYPES[t])).join(''))}</div>
       ${a && !a.system ? `<label class="check"><input type="checkbox" name="archived" ${a.archived ? 'checked' : ''}><span>Hide from new entries</span></label>` : ''}`, 'Save', async f => {
         const name = f.get('name').trim(), type = a?.type || f.get('type');
         if (!name) throw new Error('Enter a name.');
@@ -795,8 +809,8 @@ function gate() {
 }
 
 // ---------- Router ----------
-const ROUTES = { '': home, sales, quotes, sale: (kind, quoteId) => saleForm(kind, null, quoteId), edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings, reminders: remindersPage, person: personPage, spend: spendPage };
-const SECTION = { reminders: '', person: 'people', spend: 'reports', quotes: 'sales', sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
+const ROUTES = { '': home, sales, quotes, services, sale: (kind, quoteId) => saleForm(kind, null, quoteId), edit: id => saleForm(null, id), doc: docPage, expenses, expense: expenseForm, money: moneyPage, people: peoplePage, reports, settings, reminders: remindersPage, person: personPage, spend: spendPage };
+const SECTION = { reminders: '', person: 'people', spend: 'reports', quotes: 'sales', services: 'sales', sale: 'sales', edit: 'sales', doc: 'sales', expense: 'expenses' };
 function render() {
   if (status !== 'ready') return gate();
   $('#nav').hidden = false; document.body.classList.remove('locked');

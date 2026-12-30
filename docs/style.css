@@ -125,3 +125,4 @@ button[aria-pressed=true]{background:var(--lav);color:var(--deep)}
 .reminders li{display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--rule)}
 .reminders li>div:first-child{flex:1 1 200px}.reminders span{display:block;font-size:15px}.now{color:var(--green);font-weight:700}
 .dm{border:0;padding:0;margin:0;display:grid;grid-template-columns:5.5em 1fr;gap:8px}.dm legend{font-size:14px;font-weight:600;padding:0;margin-bottom:4px}
+.line .wide{grid-column:1/-1;margin:0}.doc h3{font-size:16px;margin:26px 0 6px;color:var(--deep)}
