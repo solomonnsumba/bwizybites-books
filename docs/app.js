@@ -272,9 +272,8 @@ function saleForm(kind, id, quoteId) {
   const inv = type === 'invoice', quote = type === 'quotation';
   const service = isNewService || C.isService(d || q || {}), home = service ? '#/services' : quote ? '#/quotes' : '#/sales';
   const start = service && quote && !d ? startItems() : [];
-  // A service quotation saved with no words is filled in when it is opened to edit.
-  const blank = service && quote && d && !d.notes;
-  const from = blank ? { ...d, items: d.items.map(l => ({ ...l, description: l.description || S.products.find(p => p.id === productKey(l))?.description || '' })) } : d || q; // a new invoice can start as a copy of an accepted quotation
+  // Lines saved with no description get the item's usual one when a service quotation is opened to edit.
+  const from = service && quote && d ? { ...d, items: d.items.map(l => ({ ...l, description: l.description || S.products.find(p => p.id === productKey(l))?.description || '' })) } : d || q; // a new invoice can start as a copy of an accepted quotation
   const date = d?.date || today();
   queueMicrotask(() => wireSale(type, d, q, service));
   return head(`${d ? 'Edit' : 'New'} ${service ? 'service ' : ''}${type} ${d ? C.saleNumber(d) : ''}`) + (q ? `<p class="note">From quotation ${esc(C.saleNumber(q))}. Check the details, then add a deposit if one was paid.${q.items.some(l => l.optional) ? ' <b>Remove the optional lines the customer did not choose.</b>' : ''}</p>` : '') + `<form autocomplete="off">
